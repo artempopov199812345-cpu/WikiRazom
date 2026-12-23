@@ -86,13 +86,18 @@ export interface CheckedUpload {
     data: Buffer;
 }
 
-/** Validates an upload: allowlisted type, size limit, and content that matches the declared type. */
+// The workspace may allow fewer types than the rules know (content.allowedUploadTypes).
+const permitted = (type: AllowedType): boolean => settingValue("content.allowedUploadTypes").includes(type.mime);
+
+/**
+ * Validates an upload: allowlisted type, size limit, and content that matches the declared type. An image whose bytes
+ * are another allowed image type (a JPEG named .png) is taken as that type.
+ */
 export function checkUpload(input: UploadInput): CheckedUpload {
     const mime = String(input.mimeType ?? "").split(";")[0].trim().toLowerCase();
     if (mime === "image/svg+xml") throw badRequest("SVG-файли не можна завантажувати: вони можуть містити скрипти");
-    const rule = ALLOWED.find((t) => t.mime === mime);
-    // The workspace may allow fewer types than the rules know (content.allowedUploadTypes).
-    if (!rule || !settingValue("content.allowedUploadTypes").includes(rule.mime)) {
+    const declared = ALLOWED.find((t) => t.mime === mime);
+    if (!declared || !permitted(declared)) {
         throw badRequest(`Тип файлу не дозволено: ${mime || "невідомий"}`);
     }
 
@@ -102,7 +107,8 @@ export function checkUpload(input: UploadInput): CheckedUpload {
     if (data.length > limit) {
         throw new AppError(413, "too_large", `Файл завеликий: максимум ${formatSize(limit)}`);
     }
-    if (!rule.matches(data)) throw badRequest(`Вміст файлу не відповідає типу ${rule.mime}`);
+    const rule = declared.matches(data) ? declared : declared.inline ? ALLOWED.find((t) => t.inline && permitted(t) && t.matches(data)) : undefined;
+    if (!rule) throw badRequest(`Вміст файлу не відповідає типу ${declared.mime}`);
 
     return { fileName: sanitizeFileName(input.fileName, rule.ext), mimeType: rule.mime, data };
 }

@@ -216,8 +216,7 @@ function detectType(data: Buffer, hints: readonly string[]): string | null {
     for (const mime of new Set([...hints, ...ALLOWED_MIME_TYPES])) {
         if (!ALLOWED_MIME_TYPES.includes(mime)) continue;
         try {
-            checkUpload({ fileName: "file", mimeType: mime, data });
-            return mime;
+            return checkUpload({ fileName: "file", mimeType: mime, data }).mimeType;
         } catch (err) {
             if (!(err instanceof AppError)) throw err;
         }

@@ -84,7 +84,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 **Вкладення.** Файли зберігаються в таблиці `attachments` (байти в БД, тому резервна копія = дамп БД).
 Завантажувати та видаляти може той, хто має рівень `edit` на сторінці (агент - лише з токеном рівня edit);
 читати - `read`. Для сторінки без доступу відповідь 404. Дозволені типи: png, jpeg, gif, webp, pdf, txt, csv,
-docx, xlsx, pptx, zip (SVG заборонено). Вміст має відповідати типу (перевіряються сигнатури файлу). Розмір
+docx, xlsx, pptx, zip (SVG заборонено). Вміст має відповідати типу (перевіряються сигнатури файлу); картинка, вміст якої — інший дозволений тип картинки (JPEG з назвою .png), зберігається з тим типом. Розмір
 обмежує `MAX_UPLOAD_MB` (типово 20). Зображення (png, jpeg, gif, webp) відкриваються `inline`; PDF і решта типів як завантаження, з
 `Content-Security-Policy: default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox`.
 Посилання в Markdown: `![назва](/api/attachments/<id>)`.

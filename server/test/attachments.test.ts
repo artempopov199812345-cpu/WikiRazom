@@ -10,6 +10,7 @@ import { buildApp } from "../src/http.js";
 import { normalizeMarkdown } from "../src/markdown.js";
 import { flushSearchIndex } from "../src/search/indexer.js";
 import { createServices } from "../src/services.js";
+import { settingsFor } from "../src/settings/store.js";
 import type { Actor, Level } from "../src/types.js";
 
 let db: Db;
@@ -252,6 +253,25 @@ describe("attachments: validation", () => {
         await expect(upload(editor, pg, "fake.docx", DOCX_MIME, PLAIN_ZIP)).rejects.toMatchObject({ status: 400 });
         await expect(upload(editor, pg, "fake.docx", DOCX_MIME, PDF)).rejects.toMatchObject({ status: 400 });
         await expect(upload(editor, pg, "bin.txt", "text/plain", BINARY)).rejects.toMatchObject({ status: 400 });
+    });
+
+    it("takes an image whose bytes are another allowed image type as that type", async () => {
+        const sp = await space();
+        const pg = await page(sp.id, "Знімок");
+        const editor = await human("edit", pg);
+        const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+
+        expect(await upload(editor, pg, "знімок.png", "image/png", jpeg)).toMatchObject({ fileName: "знімок.png", mimeType: "image/jpeg" });
+        await expect(upload(editor, pg, "fake.png", "image/png", PDF)).rejects.toMatchObject({ status: 400 });
+        await expect(upload(editor, pg, "fake.pdf", "application/pdf", jpeg)).rejects.toMatchObject({ status: 400 });
+        const settings = settingsFor(db);
+        const types = settings.get("content.allowedUploadTypes");
+        await settings.update(admin, { "content.allowedUploadTypes": types.filter((t) => t !== "image/jpeg") });
+        try {
+            await expect(upload(editor, pg, "знімок.png", "image/png", jpeg)).rejects.toMatchObject({ status: 400 });
+        } finally {
+            await settings.update(admin, { "content.allowedUploadTypes": types });
+        }
     });
 
     it("rejects types outside the allowlist and empty files", async () => {
