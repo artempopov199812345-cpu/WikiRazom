@@ -1,9 +1,10 @@
 import { useText } from "../settings/SettingsProvider";
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
-import { Alert, FileButton, Textarea, Button, Group, Modal, Stack, TextInput } from "@mantine/core";
+import { Alert, FileButton, Textarea, Button, Group, Modal, Select, Stack, TextInput } from "@mantine/core";
 import { api } from "../api";
 import { GoogleImportButton } from "../google/GoogleImportAction";
+import { useAsync } from "../hooks";
 import { notifyError } from "../notify";
 import { useSpaceContext } from "./SpaceContext";
 
@@ -38,9 +39,13 @@ export function CreatePageModal({ opened, onClose, spaceId, parentId }: CreatePa
         finally{setReading(false);setProgress("");}
     }
     const [busy, setBusy] = useState(false);
+    // Without the list the page is created as before, from nothing.
+    const templates = useAsync(opened ? () => api.listTemplates(spaceId) : null, [opened, spaceId]);
+    const [templateId, setTemplateId] = useState<string | null>(null);
+    const template = content ? undefined : templates.data?.find((item) => item.id === templateId);
 
     useEffect(() => {
-        if (!opened) {setTitle("");setContent("");setMedia(new Map());}
+        if (!opened) {setTitle("");setContent("");setMedia(new Map());setTemplateId(null);}
     }, [opened]);
 
     const submit = async (event: FormEvent) => {
@@ -49,7 +54,7 @@ export function CreatePageModal({ opened, onClose, spaceId, parentId }: CreatePa
         if (!trimmed || busy || reading) return;
         setBusy(true);
         try {
-            const page = await api.createPage({ spaceId, parentId, title: trimmed, contentMd:content });
+            const page = await api.createPage({ spaceId, parentId, title: trimmed, ...(template ? { templateId: template.id } : { contentMd: content }) });
             if(media.size){
                 let body=content;
                 try{
@@ -86,6 +91,18 @@ export function CreatePageModal({ opened, onClose, spaceId, parentId }: CreatePa
                         required
                         maxLength={300}
                     />
+                    {!content && templates.data !== undefined && templates.data.length > 0 && (
+                        <Select
+                            label={ui("Шаблон","Template")}
+                            placeholder={ui("Порожня сторінка","Blank page")}
+                            description={template?.description}
+                            data={templates.data.map((item) => ({ value: item.id, label: item.spaceId ? item.name : `${item.name} · ${ui("уся вікі","whole wiki")}` }))}
+                            value={templateId}
+                            onChange={setTemplateId}
+                            searchable
+                            clearable
+                        />
+                    )}
                     <FileButton onChange={read} accept=".docx,.pdf,.md,.markdown,.txt" disabled={busy||reading}>
                         {props=><Button {...props} variant="light" loading={reading}>{ui("Імпорт з файлу · Word, PDF, MD, TXT","Import file · Word, PDF, MD, TXT")}</Button>}
                     </FileButton>

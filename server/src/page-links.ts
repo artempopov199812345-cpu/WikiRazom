@@ -15,6 +15,11 @@ export function relinkCopy(text: string, pageIds: ReadonlyMap<string, string>, f
     });
 }
 
+/** Ids of the files a text shows or links to. */
+export function fileIdsIn(text: string): Set<string> {
+    return new Set([...text.matchAll(PAGE_OR_FILE)].filter(([, path]) => path !== "/p/").map(([, , id]) => id));
+}
+
 export async function syncLinks(db: Db, pageId: string, text: string, isNew: boolean) {
     if (!isNew) await db.query("DELETE FROM page_links WHERE source_id=$1", [pageId]);
     if (!text.includes("/p/")) return;

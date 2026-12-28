@@ -36,20 +36,24 @@ export async function storeBlob(t:Db,pageId:string,hash:string,data:Buffer) {
 export async function collectBlobs(t:Db,hash?:string){
     await lockBlobs(t);
     await t.query(`DELETE FROM attachment_blobs b WHERE ${hash?"b.sha256=$1 AND ":""}
-        NOT EXISTS (SELECT 1 FROM attachments a WHERE a.sha256=b.sha256 AND a.deleted_at IS NULL)`,hash?[hash]:[]);
+        NOT EXISTS (SELECT 1 FROM attachments a WHERE a.sha256=b.sha256 AND a.deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM page_templates p, jsonb_array_elements(p.files) f WHERE f->>'sha256'=b.sha256)`,hash?[hash]:[]);
 }
-interface CopiedFile { id:string; page_id:string; size_bytes:number }
-/** Files of the pages about to be copied to a space, once they fit its quota. Takes lockBlobs first, so none is deleted before the copy is saved. */
-export async function attachmentsToCopy(t:Db,spaceId:string,pageIds:string[]) {
-    const files=await t.query<CopiedFile>("SELECT id,page_id,size_bytes FROM attachments WHERE page_id=ANY($1::text[]) AND deleted_at IS NULL",[pageIds]);
-    if(files.length) await checkSpaceQuota(t,spaceId,files.reduce((sum,file)=>sum+Number(file.size_bytes),0));
-    return files;
+/** A file by its content hash, apart from the page it is attached to. */
+export interface StoredFile { id:string; fileName:string; mimeType:string; sizeBytes:number; sha256:string; createdAt:string }
+export type PageFile = StoredFile & { pageId:string };
+/** Files by the page they are attached to, or by their own ids. Under lockBlobs none of them is deleted before the transaction ends. */
+export async function filesOf(t:Db,key:"page_id"|"id",ids:string[]):Promise<PageFile[]> {
+    const rows=await t.query(`SELECT id,page_id,file_name,mime_type,size_bytes,sha256,created_at FROM attachments
+        WHERE ${key}=ANY($1::text[]) AND deleted_at IS NULL ORDER BY created_at,id`,[ids]);
+    return rows.map(r=>({id:r.id,pageId:r.page_id,fileName:r.file_name,mimeType:r.mime_type,sizeBytes:Number(r.size_bytes),sha256:r.sha256,createdAt:new Date(r.created_at).toISOString()}));
 }
-/** The files of copied pages under their new ids. The bytes are stored once, by their hash, and both files share them. */
-export async function copyAttachments(t:Db,files:readonly CopiedFile[],pageIds:ReadonlyMap<string,string>,fileIds:ReadonlyMap<string,string>,by:{type:string;id:string}) {
+/** Attaches files whose bytes are stored already, once they fit the quota of the space: every page shares one copy of the bytes. */
+export async function attachStored(t:Db,spaceId:string,files:readonly PageFile[],by:{type:string;id:string}) {
     if(!files.length)return;
-    await t.query(`INSERT INTO attachments (id,page_id,file_name,mime_type,size_bytes,sha256,data,uploaded_by_type,uploaded_by_id,created_at)
-        SELECT c.id,c.page_id,a.file_name,a.mime_type,a.size_bytes,a.sha256,a.data,$4,$5,a.created_at
-        FROM unnest($1::text[],$2::text[],$3::text[]) AS c(source_id,id,page_id) JOIN attachments a ON a.id=c.source_id`,
-        [files.map(file=>file.id),files.map(file=>fileIds.get(file.id)),files.map(file=>pageIds.get(file.page_id)),by.type,by.id]);
+    await checkSpaceQuota(t,spaceId,files.reduce((sum,file)=>sum+file.sizeBytes,0));
+    const column=(key:keyof PageFile)=>files.map(file=>file[key]);
+    await t.query(`INSERT INTO attachments (id,page_id,file_name,mime_type,size_bytes,sha256,created_at,data,uploaded_by_type,uploaded_by_id)
+        SELECT f.*,''::bytea,$8,$9 FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::int[],$6::text[],$7::timestamptz[]) f`,
+        [column("id"),column("pageId"),column("fileName"),column("mimeType"),column("sizeBytes"),column("sha256"),column("createdAt"),by.type,by.id]);
 }

@@ -22,6 +22,7 @@ import {
     IconSchema,
     IconSettings,
     IconSparkles,
+    IconTemplate,
     IconTextSize,
     IconTrash,
 } from "@tabler/icons-react";
@@ -57,6 +58,8 @@ interface PageActionBarProps {
     onVerify: () => void;
     onCreateChild: () => void;
     onCopy: () => void;
+    /** Present for those who manage the templates of the space. */
+    onSaveTemplate?: () => void;
     onMove: () => void;
     onInsertDiagram: () => void;
     onSettings: () => void;
@@ -196,6 +199,10 @@ export function PageActionBar(props: PageActionBarProps) {
                 )}
                 <Menu.Item leftSection={<IconCopy size={16} />} onClick={props.onCopy}>
                     {ui("Копіювати сторінку","Copy page")}</Menu.Item>
+                {props.onSaveTemplate && (
+                    <Menu.Item leftSection={<IconTemplate size={16} />} onClick={props.onSaveTemplate}>
+                        {ui("Зберегти як шаблон","Save as template")}</Menu.Item>
+                )}
                 {canEdit && (
                     <Menu.Item leftSection={<IconArrowsMove size={16} />} onClick={props.onMove}>
                         {ui("Перемістити","Move")}</Menu.Item>

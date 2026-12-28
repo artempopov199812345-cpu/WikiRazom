@@ -417,6 +417,33 @@ function buildServer(ctx: McpContext, actor: Actor, toolKeys: Map<string, Readon
     );
 
     addTool(
+        "list_templates",
+        {
+            description: "Шаблони сторінок, з яких можна створити сторінку в просторі: шаблони простору і всієї вікі. id передавайте в read_template і create_page.",
+            input: () => ({ spaceId: z.string().describe("id простору.") }),
+            annotations: READ,
+        },
+        async (args) => {
+            const templates = await svc.listTemplates(me, args.spaceId);
+            if (!templates.length) return "Шаблонів немає.";
+            return templates.map((t) => `- ${oneLine(t.name)} (${t.id}, ${t.spaceId ? "простору" : "всієї вікі"})${t.description ? `: ${oneLine(t.description)}` : ""}`).join("\n");
+        },
+    );
+
+    addTool(
+        "read_template",
+        {
+            description: "Прочитати текст шаблону сторінки у Markdown, щоб заповнити його і передати в create_page разом із templateId.",
+            input: () => ({ templateId: z.string().describe("id шаблону з list_templates.") }),
+            annotations: READ,
+        },
+        async (args) => {
+            const template = await svc.getTemplate(me, args.templateId);
+            return `Шаблон «${oneLine(template.name)}»\n\n---\n\n${template.contentMd}`;
+        },
+    );
+
+    addTool(
         "get_page_history",
         {
             description: "Історія версій сторінки, від нових до старих: номер версії, автор, дата, повідомлення про зміну.",
@@ -627,7 +654,8 @@ function buildServer(ctx: McpContext, actor: Actor, toolKeys: Map<string, Readon
                 spaceId: z.string().describe("id простору."),
                 parentId: z.string().nullable().optional().describe("id батьківської сторінки; без нього - верхній рівень простору."),
                 title: z.string().min(1).max(300).describe("Назва сторінки."),
-                contentMd: z.string().describe("Вміст сторінки у Markdown."),
+                contentMd: z.string().optional().describe("Вміст сторінки у Markdown. Обов'язковий без templateId."),
+                templateId: z.string().optional().describe("Необов'язково: id шаблону з list_templates. Без contentMd сторінка отримає текст шаблону; зображення шаблону копіюються на сторінку в обох випадках."),
                 icon: z.string().max(64).optional().describe("Необов'язково: іконка сторінки, один емодзі."),
                 cover: z.string().max(32).optional().describe("Необов'язково: обкладинка, ключ із переліку (iris, dusk, …, waves)."),
                 message: z.string().max(500).optional().describe("Необов'язково: коментар до першої версії."),
@@ -635,7 +663,9 @@ function buildServer(ctx: McpContext, actor: Actor, toolKeys: Map<string, Readon
             annotations: CREATE,
         },
         async (args) => {
+            if (args.contentMd === undefined && args.templateId === undefined) throw new AppError(400, "bad_request", "Вкажіть contentMd або templateId");
             const p = await svc.createPage(me, {
+                templateId: args.templateId,
                 spaceId: args.spaceId,
                 parentId: args.parentId ?? null,
                 title: args.title,

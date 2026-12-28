@@ -7,10 +7,10 @@
  *
  * Inside `db.tx(async (t) => ...)` only `t` is used (PGlite is single-connection).
  */
-import { relinkCopy, syncLinks } from "./page-links.js";
+import { fileIdsIn, relinkCopy, syncLinks } from "./page-links.js";
 import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
-import { attachmentsToCopy, collectBlobs, copyAttachments, lockBlobs, storeBlob } from "./storage.js";
+import { attachStored, collectBlobs, filesOf, lockBlobs, type StoredFile, storeBlob } from "./storage.js";
 import { checkUpload, sha256Hex } from "./attachments.js";
 import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash, sha256 } from "./auth.js";
 import { type Db, newId } from "./db.js";
@@ -31,6 +31,7 @@ import { DEFAULT_PAGE, decodeCursor, MAX_PAGE } from "./cursor.js";
 import { EXCERPT_SOURCE_CHARS, excerptOf } from "./discovery.js";
 import { pluralUk } from "./plural.js";
 import type {
+    TemplateDto,
     ActorRef,
     AgentDto,
     AttachmentDto,
@@ -2066,6 +2067,7 @@ function pageServices(db: Db): Part<
             const parentId = i.parentId ?? null;
             const { spaceId } = i;
             await placeForNewPage(s, spaceId, parentId);
+            if (i.templateId !== undefined) await visibleTemplate(s, i.templateId);
             const page: NewPage = {
                 id: newId(),
                 spaceId,
@@ -2083,10 +2085,19 @@ function pageServices(db: Db): Part<
             };
             await db.tx(async (t) => {
                 await lockSpaceTree(t, spaceId);
+                // Before the parent's row, as in copyPage.
+                if (i.templateId !== undefined) await lockBlobs(t);
                 // Re-checked under the lock: the parent may have been deleted since the read above.
                 if (parentId) await lockLiveParent(t, spaceId, parentId);
-                await insertPage(t, db, page);
-                await audit(t, a, "page.create", "page", page.id, { spaceId, parentId, title });
+                const template = i.templateId === undefined ? null : await templateRow(t, i.templateId);
+                if (template?.space_id && template.space_id !== spaceId) throw notFound(NO_TEMPLATE);
+                const text = i.contentMd === undefined && template ? template.content_md : page.contentMd;
+                const shown = fileIdsIn(text);
+                const files = (template?.files ?? []).filter((file) => shown.has(file.id));
+                const fileIds = new Map(files.map((file) => [file.id, newId()]));
+                await insertPage(t, db, { ...page, contentMd: relinkCopy(text, new Map(template ? [[template.id, page.id]] : []), fileIds) });
+                await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: page.id })), byOf(a));
+                await audit(t, a, "page.create", "page", page.id, { spaceId, parentId, title, ...(template ? { templateId: template.id } : {}) });
             });
             return pageDtoById(db, a, page.id);
         },
@@ -2160,7 +2171,7 @@ function pageServices(db: Db): Part<
                     const parent = rows.get(pageId)?.parent_id;
                     if (parent && pageIds.has(parent) && pageId !== id) pageIds.set(pageId, newId());
                 }
-                const files = await attachmentsToCopy(t, spaceId, [...pageIds.keys()]);
+                const files = await filesOf(t, "page_id", [...pageIds.keys()]);
                 const fileIds = new Map(files.map((file) => [file.id, newId()]));
                 for (const [pageId, newPageId] of pageIds) {
                     const row = rows.get(pageId)!;
@@ -2180,7 +2191,7 @@ function pageServices(db: Db): Part<
                     await insertPage(t, db, page);
                     await audit(t, a, "page.create", "page", page.id, { spaceId, parentId: page.parentId, title: page.title, copiedFrom: pageId });
                 }
-                await copyAttachments(t, files, pageIds, fileIds, byOf(a));
+                await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: pageIds.get(file.pageId)! })), byOf(a));
                 await copyDenials(t, a, pageIds, accessPath(view, source), place);
             });
             return pageDtoById(db, a, copyId);
@@ -2308,6 +2319,172 @@ function pageServices(db: Db): Part<
             const files = [];
             for await (const file of await spaceExport(db, a, spaceId)) files.push(file);
             return files;
+        },
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Page templates
+// ---------------------------------------------------------------------------
+
+const NO_TEMPLATE = "Шаблон не знайдено";
+const MAX_TEMPLATE_NAME_CHARS = 200;
+const MAX_TEMPLATE_DESCRIPTION_CHARS = 500;
+const TEMPLATE_META = "id, space_id, name, description, updated_by_type, updated_by_id, updated_at";
+
+interface TemplateMeta {
+    id: string;
+    /** Null for a template of the whole wiki. */
+    space_id: string | null;
+    name: string;
+    description: string;
+    updated_by_type: string;
+    updated_by_id: string | null;
+    updated_at: DbDate;
+}
+
+interface TemplateRow extends TemplateMeta {
+    content_md: string;
+    files: StoredFile[];
+}
+
+async function templateRow(db: Db, id: string): Promise<TemplateRow> {
+    const row = plausibleId(id) ? await db.one<TemplateRow>(`SELECT ${TEMPLATE_META}, content_md, files FROM page_templates WHERE id = $1`, [id]) : undefined;
+    if (!row) throw notFound(NO_TEMPLATE);
+    return row;
+}
+
+/** Templates of a space belong to its admins, those of the whole wiki to workspace admins. */
+async function requireTemplateAdmin(s: Scope, spaceId: string | null): Promise<void> {
+    if (spaceId === null) assertWorkspaceAdmin(s.actor);
+    else await spaceFor(s, spaceId, "admin");
+}
+
+/** A template the actor can see (else 404) and manage (else 403). */
+async function manageableTemplate(s: Scope, id: string): Promise<TemplateRow> {
+    const row = await visibleTemplate(s, id);
+    await requireTemplateAdmin(s, row.space_id);
+    return row;
+}
+
+/**
+ * Whether the actor sees the templates of a space, or of the whole wiki when `spaceId` is null. A template holds the text of
+ * some page, so one page of a space does not show them, nor do any to a token limited to certain pages.
+ */
+async function seesTemplates(s: Scope, spaceId: string | null): Promise<boolean> {
+    if (spaceId === null) return s.actor.type === "user" || !s.actor.token?.pageIds;
+    return atLeast((await s.access.view(spaceId))?.level ?? "none", "read");
+}
+
+async function visibleTemplate(s: Scope, id: string): Promise<TemplateRow> {
+    const row = await templateRow(s.db, id);
+    if (!(await seesTemplates(s, row.space_id))) throw notFound(NO_TEMPLATE);
+    return row;
+}
+
+/**
+ * The text of a page the actor can read, with the files it shows from this page and others they can read. Links of the page
+ * to itself lead to the id of the template, which createPage replaces with that of the new page. Under lockBlobs.
+ */
+async function templateSource(t: Db, a: Actor, pageId: string, templateId: string): Promise<{ contentMd: string; files: StoredFile[] }> {
+    const { row } = await readPage(scope(t, a), pageId);
+    const files: StoredFile[] = [];
+    for (const { pageId: source, ...file } of await filesOf(t, "id", [...fileIdsIn(row.content_md)])) {
+        if (atLeast((await pageLevel(t, a, source))?.level ?? "none", "read")) files.push(file);
+    }
+    return { contentMd: relinkCopy(row.content_md, new Map([[pageId, templateId]]), new Map()), files };
+}
+
+function checkTemplateName(v: unknown): string {
+    const name = requireTitle(v, "Назва");
+    if (codePointLength(name) > MAX_TEMPLATE_NAME_CHARS) throw badRequest(`Назва шаблону: до ${MAX_TEMPLATE_NAME_CHARS} символів`);
+    return name;
+}
+
+function checkTemplateDescription(v: string): string {
+    const description = oneLineTitle(v);
+    if (codePointLength(description) > MAX_TEMPLATE_DESCRIPTION_CHARS) throw badRequest(`Опис шаблону: до ${MAX_TEMPLATE_DESCRIPTION_CHARS} символів`);
+    return description;
+}
+
+async function templateDto(s: Scope, row: TemplateMeta): Promise<TemplateDto> {
+    const canManage = row.space_id === null ? s.actor.type === "user" && s.actor.isAdmin : atLeast((await spaceFor(s, row.space_id)).level, "admin");
+    return {
+        id: row.id,
+        spaceId: row.space_id,
+        name: row.name,
+        description: row.description,
+        updatedAt: toIso(row.updated_at),
+        updatedBy: await s.names.ref(row.updated_by_type, row.updated_by_id),
+        canManage,
+    };
+}
+
+function templateServices(db: Db): Part<"listTemplates" | "getTemplate" | "createTemplate" | "updateTemplate" | "deleteTemplate"> {
+    return {
+        async listTemplates(a, spaceId) {
+            const s = scope(db, a);
+            await spaceFor(s, spaceId);
+            const rows = await db.query<TemplateMeta>(`SELECT ${TEMPLATE_META} FROM page_templates WHERE space_id = $1 OR space_id IS NULL ORDER BY space_id IS NULL, lower(name), id`, [spaceId]);
+            await s.names.prefetchRefs(rows.map((row) => ({ type: row.updated_by_type, id: row.updated_by_id })));
+            const out: TemplateDto[] = [];
+            for (const row of rows) if (await seesTemplates(s, row.space_id)) out.push(await templateDto(s, row));
+            return out;
+        },
+
+        async getTemplate(a, id) {
+            const s = scope(db, a);
+            const row = await visibleTemplate(s, id);
+            return { ...(await templateDto(s, row)), contentMd: row.content_md };
+        },
+
+        async createTemplate(a, i) {
+            const spaceId = i.spaceId ?? null;
+            await requireTemplateAdmin(scope(db, a), spaceId);
+            const id = newId();
+            const name = checkTemplateName(i.name);
+            const description = checkTemplateDescription(i.description ?? "");
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const { contentMd, files } = await templateSource(t, a, i.pageId, id);
+                await t.query(
+                    `INSERT INTO page_templates (id, space_id, name, description, content_md, files, created_by_type, created_by_id, updated_by_type, updated_by_id)
+                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $7, $8)`,
+                    [id, spaceId, name, description, contentMd, JSON.stringify(files), a.type, a.id],
+                );
+                await audit(t, a, "template.create", "template", id, { spaceId, name, pageId: i.pageId });
+            });
+            return templateDto(scope(db, a), await templateRow(db, id));
+        },
+
+        async updateTemplate(a, id, i) {
+            await manageableTemplate(scope(db, a), id);
+            const name = i.name === undefined ? undefined : checkTemplateName(i.name);
+            const description = i.description === undefined ? undefined : checkTemplateDescription(i.description);
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const cur = await templateRow(t, id);
+                const source = i.pageId === undefined ? { contentMd: cur.content_md, files: cur.files } : await templateSource(t, a, i.pageId, id);
+                await t.query(
+                    `UPDATE page_templates SET name = $2, description = $3, content_md = $4, files = $5::jsonb, updated_by_type = $6, updated_by_id = $7, updated_at = now()
+                     WHERE id = $1`,
+                    [id, name ?? cur.name, description ?? cur.description, source.contentMd, JSON.stringify(source.files), a.type, a.id],
+                );
+                if (i.pageId !== undefined) for (const file of cur.files) await collectBlobs(t, file.sha256);
+                await audit(t, a, "template.update", "template", id, { spaceId: cur.space_id, changed: changedKeys(i) });
+            });
+            return templateDto(scope(db, a), await templateRow(db, id));
+        },
+
+        async deleteTemplate(a, id) {
+            await manageableTemplate(scope(db, a), id);
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const cur = await templateRow(t, id);
+                await t.query("DELETE FROM page_templates WHERE id = $1", [id]);
+                for (const file of cur.files) await collectBlobs(t, file.sha256);
+                await audit(t, a, "template.delete", "template", id, { spaceId: cur.space_id, name: cur.name });
+            });
         },
     };
 }
@@ -3700,6 +3877,7 @@ export function createServices(db: Db): Services {
     return {
         ...spaceServices(db),
         ...pageServices(db),
+        ...templateServices(db),
         ...revisionServices(db),
         ...proposalServices(db),
         ...commentServices(db),

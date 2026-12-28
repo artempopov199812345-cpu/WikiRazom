@@ -16,6 +16,8 @@ export const MCP_TOOLS: { name: string; level: Level; description: string }[] = 
     { name: "get_page_tree", level: "read", description: "Дерево сторінок простору" },
     { name: "search", level: "read", description: "Повнотекстовий пошук" },
     { name: "read_page", level: "read", description: "Прочитати сторінку (Markdown)" },
+    { name: "list_templates", level: "read", description: "Шаблони сторінок простору і всієї вікі" },
+    { name: "read_template", level: "read", description: "Прочитати шаблон сторінки (Markdown)" },
     { name: "get_page_history", level: "read", description: "Історія версій сторінки" },
     { name: "list_stale_pages", level: "read", description: "Сторінки з простроченим переглядом" },
     { name: "list_comments", level: "read", description: "Коментарі сторінки" },
@@ -115,6 +117,17 @@ export interface TreeNode {
     stale: boolean;
     verifiedAt: string | null;
     reviewIntervalDays: number | null;
+}
+
+/** A page template, without its text. */
+export interface TemplateDto {
+    id: string;
+    spaceId: string | null; // null for a template of the whole wiki
+    name: string;
+    description: string;
+    updatedAt: string;
+    updatedBy: ActorRef;
+    canManage: boolean; // the actor may change and delete it
 }
 
 /** One deletion in a space's trash: the page someone deleted and the subpages that went with it. */
@@ -360,8 +373,10 @@ export interface Services {
     getPage(a: Actor, id: string): Promise<PageDto>; // needs read
     // The ids among these the actor may read now. Missing, deleted, archived and hidden ids are left out, the same way getPage refuses them. One set-based check: no page bodies are read.
     visiblePageIds(a: Actor, ids: string[]): Promise<Set<string>>;
+    // With templateId (a template of the space or of the whole wiki) the text is the template's unless contentMd is given; the
+    // files of the template the text shows become files of the page.
     // create needs "edit" on parent page, or on the space when parentId is null
-    createPage(a: Actor, i: { spaceId: string; parentId?: string | null; title: string; contentMd?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
+    createPage(a: Actor, i: { spaceId: string; parentId?: string | null; title: string; contentMd?: string; templateId?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
     // needs "edit"; baseVersion must equal current version else 409 conflict. Creates a revision. Icon and cover alone need no
     // baseVersion and write no revision (they are changed in place, like a tag change without a new version).
     updatePage(a: Actor, id: string, i: { baseVersion?: number; title?: string; contentMd?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; ownerId?: string | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
@@ -381,6 +396,14 @@ export interface Services {
     listStale(a: Actor, i?: { spaceId?: string; limit?: number; cursor?: string }): Promise<PageSummaryDto[]>;
     countStale(a: Actor, i?: { spaceId?: string }): Promise<number>;
     exportSpace(a: Actor, spaceId: string): Promise<{ path: string; contentMd: string }[]>; // readable pages as markdown files, path from title tree
+
+    // ---- page templates: for everyone with read on the space, changed by its admins; those of the whole wiki (spaceId null)
+    // are for everyone but tokens limited to certain pages, changed by workspace admins. The text and its files are taken from a page the actor can read.
+    listTemplates(a: Actor, spaceId: string): Promise<TemplateDto[]>; // of the space first, then of the whole wiki
+    getTemplate(a: Actor, id: string): Promise<TemplateDto & { contentMd: string }>;
+    createTemplate(a: Actor, i: { spaceId?: string | null; pageId: string; name: string; description?: string }): Promise<TemplateDto>;
+    updateTemplate(a: Actor, id: string, i: { pageId?: string; name?: string; description?: string }): Promise<TemplateDto>;
+    deleteTemplate(a: Actor, id: string): Promise<void>;
 
     // ---- revisions
     listRevisions(a: Actor, pageId: string, i?: { limit?: number }): Promise<RevisionDto[]>; // newest first; limit keeps the newest N

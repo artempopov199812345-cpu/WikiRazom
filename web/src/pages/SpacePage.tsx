@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Button, Modal, Stack, Text, SegmentedControl } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconDownload, IconFileText, IconKey, IconPencil, IconPlus, IconTrash } from "@tabler/icons-react";
+import { IconDownload, IconFileText, IconKey, IconPencil, IconPlus, IconTemplate, IconTrash } from "@tabler/icons-react";
 import { api, ApiError, type PageMetaDto, type SpaceDto, type TreeNode } from "../api";
 import { useMe } from "../components/AuthContext";
 import { ActorAvatar } from "../components/ActorAvatar";
@@ -20,6 +20,7 @@ import { SpaceFormModal } from "../components/SpaceFormModal";
 import { useSpaceContext } from "../components/SpaceContext";
 import { type SpaceHeroTool, SpaceHero } from "../components/space/SpaceHero";
 import { StartHere } from "../components/space/StartHere";
+import { TemplatesModal } from "../components/space/TemplatesModal";
 import { TrashModal } from "../components/space/TrashModal";
 import { discovery, type DiscoveryItem } from "../discovery";
 import { downloadMarkdownBundle } from "../exportMarkdown";
@@ -66,6 +67,7 @@ export function SpacePage() {
     const [createOpened, createHandlers] = useDisclosure(false);
     const [editOpened, editHandlers] = useDisclosure(false);
     const [permsOpened, permsHandlers] = useDisclosure(false);
+    const [templatesOpened, templatesHandlers] = useDisclosure(false);
     const [trashOpened, trashHandlers] = useDisclosure(false);
     const [exporting, setExporting] = useState(false);
     const [exportOpened,exportHandlers]=useDisclosure(false);
@@ -163,6 +165,7 @@ export function SpacePage() {
     if (me.isAdmin) tools.push({ key: "edit", label: ui("Редагувати простір","Edit space"), Icon: IconPencil, onClick: editHandlers.open });
     if (canManagePerms) tools.push({ key: "perms", label: ui("Права доступу","Permissions"), Icon: IconKey, onClick: permsHandlers.open });
     tools.push({ key: "export", label: ui("Експорт простору","Export space"), Icon: IconDownload, onClick:exportHandlers.open, loading:exporting });
+    if (canManagePerms) tools.push({ key: "templates", label: ui("Шаблони сторінок", "Page templates"), Icon: IconTemplate, onClick: templatesHandlers.open });
     if (canManagePerms) tools.push({ key: "trash", label: ui("Кошик", "Trash"), Icon: IconTrash, onClick: trashHandlers.open });
 
     let treeBody: ReactNode;
@@ -273,6 +276,7 @@ export function SpacePage() {
                     }}
                 />
             )}
+            {canManagePerms && <TemplatesModal opened={templatesOpened} onClose={templatesHandlers.close} space={space} />}
             {canManagePerms && <TrashModal opened={trashOpened} onClose={trashHandlers.close} space={space} onRestored={bumpTree} />}
             {canManagePerms && (
                 <PermissionsDrawer

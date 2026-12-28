@@ -25,6 +25,7 @@ import { registerAuthRoutes } from "./routes/auth.js";
 import { registerDiagramRoutes } from "./routes/diagrams.js";
 import { registerIntegrationRoutes } from "./routes/integrations.js";
 import { registerPageRoutes } from "./routes/pages.js";
+import { registerTemplateRoutes } from "./routes/templates.js";
 import { registerDiscoveryRoutes } from "./routes/discovery.js";
 import { registerPageAcknowledgementRoutes } from "./routes/page-acknowledgements.js";
 import { registerPageFeedbackRoutes } from "./routes/page-feedback.js";
@@ -486,6 +487,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     registerAuthRoutes(app, ctx, settings, opts.localSetup === true);
     registerSpaceRoutes(app, ctx);
     registerPageRoutes(app, ctx);
+    registerTemplateRoutes(app, ctx);
     registerDiscoveryRoutes(app, ctx);
     registerPageFeedbackRoutes(app, ctx);
     registerPageAcknowledgementRoutes(app, ctx);

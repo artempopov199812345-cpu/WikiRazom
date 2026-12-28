@@ -25,6 +25,7 @@ const createPageBody = z.object({
     parentId: z.string().nullable().optional(),
     title: z.string(),
     contentMd: z.string().optional(),
+    templateId: z.string().optional(),
     status: pageStatus.optional(),
     tags: z.array(z.string()).optional(),
     reviewIntervalDays: z.number().int().nullable().optional(),

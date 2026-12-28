@@ -22,6 +22,7 @@ import type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TemplateDto,
     TrashItemDto,
     TreeNode,
     UserDto,
@@ -49,6 +50,7 @@ export type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TemplateDto,
     TrashItemDto,
     TreeNode,
     UserDto,
@@ -84,6 +86,8 @@ export type Directory = Awaited<ReturnType<Services["directory"]>>;
 export type CreateSpaceInput = Parameters<Services["createSpace"]>[1];
 export type UpdateSpaceInput = Parameters<Services["updateSpace"]>[2];
 export type CreatePageInput = Parameters<Services["createPage"]>[1];
+export type CreateTemplateInput = Parameters<Services["createTemplate"]>[1];
+export type UpdateTemplateInput = Parameters<Services["updateTemplate"]>[2];
 export type CopyPageInput = Parameters<Services["copyPage"]>[2];
 export type UpdatePageInput = Parameters<Services["updatePage"]>[2];
 export type CreateProposalInput = Parameters<Services["createProposal"]>[1];
@@ -355,6 +359,10 @@ export const api = {
     movePage: (id: string, parentId: string | null, position?: number) =>
         post<PageDto>(`/pages/${encodeURIComponent(id)}/move`, { parentId, position }),
     deletePage: (id: string) => del(`/pages/${encodeURIComponent(id)}`),
+    listTemplates: (spaceId: string) => get<TemplateDto[]>(`/spaces/${encodeURIComponent(spaceId)}/templates`),
+    createTemplate: (input: CreateTemplateInput) => post<TemplateDto>("/templates", input),
+    updateTemplate: (id: string, input: UpdateTemplateInput) => patch<TemplateDto>(`/templates/${encodeURIComponent(id)}`, input),
+    deleteTemplate: (id: string) => del(`/templates/${encodeURIComponent(id)}`),
     listTrash: (spaceId: string) => get<TrashItemDto[]>(`/spaces/${encodeURIComponent(spaceId)}/trash`),
     undeletePage: (id: string) => post<PageDto>(`/pages/${encodeURIComponent(id)}/undelete`),
     /** The version the reviewer is looking at; the server refuses (409) when the page has moved on since. */

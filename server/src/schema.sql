@@ -492,3 +492,22 @@ CREATE TABLE IF NOT EXISTS import_sources (
 CREATE INDEX IF NOT EXISTS import_sources_target_idx ON import_sources(target_id);
 -- Comments joined the kinds after the table was first made: an older check is replaced, once.
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_sources_kind_check' AND pg_get_constraintdef(oid) LIKE '%comment%') THEN ALTER TABLE import_sources DROP CONSTRAINT IF EXISTS import_sources_kind_check; ALTER TABLE import_sources ADD CONSTRAINT import_sources_kind_check CHECK (kind IN ('space', 'page', 'attachment', 'comment')); END IF; END $$;
+
+-- Page templates: of one space, or of the whole wiki when space_id is NULL. files lists the files of the text (id in the
+-- text, name, type, size, sha256): a template keeps their bytes in attachment_blobs itself, so it outlives the page it was
+-- made from.
+CREATE TABLE IF NOT EXISTS page_templates (
+    id TEXT PRIMARY KEY,
+    space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_md TEXT NOT NULL,
+    files JSONB NOT NULL DEFAULT '[]',
+    created_by_type TEXT NOT NULL,
+    created_by_id TEXT,
+    updated_by_type TEXT NOT NULL,
+    updated_by_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS page_templates_space_idx ON page_templates(space_id);

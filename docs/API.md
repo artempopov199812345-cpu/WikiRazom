@@ -25,7 +25,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/spaces/:id/export | | `{path,contentMd}[]` | exportSpace |
 | GET | /api/pages/:id | | `PageDto` | getPage |
 | GET | /api/pages/:id/preview | | `{id,title,spaceId,spaceKey,spaceName,spaceIcon,excerpt,owner,updatedAt}`, excerpt up to 180 characters of plain text | route only (routes/page-preview.ts), same read check as getPage |
-| POST | /api/pages | `{spaceId,parentId?,title,contentMd?,status?,tags?,reviewIntervalDays?,message?}` | `PageDto` | createPage |
+| POST | /api/pages | `{spaceId,parentId?,title,contentMd?,templateId?,status?,tags?,reviewIntervalDays?,message?}` (without `contentMd` the text is the template's) | `PageDto` | createPage |
 | PATCH | /api/pages/:id | `{baseVersion,title?,contentMd?,status?,tags?,reviewIntervalDays?,ownerId?,message?}` | `PageDto` (409 on stale baseVersion) | updatePage |
 | POST | /api/pages/:id/copy | `{spaceId,parentId?,title?,withSubpages?}` | `PageDto` of the copy (201), with the files; subpages the caller cannot see are left out, at most 500 pages | copyPage |
 | POST | /api/pages/:id/move | `{parentId,position?}` | `PageDto` | movePage |
@@ -33,6 +33,11 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/spaces/:id/trash | | `TrashItemDto[]`, deletions the caller could undo (admin on every page), latest first | listTrash |
 | POST | /api/pages/:id/undelete | | `PageDto`: the page and what was deleted with it, back in place (409 while its parent is in the trash) | undeletePage |
 | POST | /api/pages/:id/verify | `{baseVersion}` (the version the reviewer read) | `PageDto` (409 when the page has moved on) | verifyPage |
+| GET | /api/spaces/:id/templates | | `TemplateDto[]` of the space, then of the whole wiki | listTemplates |
+| GET | /api/templates/:id | | `TemplateDto` with `contentMd` | getTemplate |
+| POST | /api/templates | `{spaceId?,pageId,name,description?}`: the text and its files are taken from the page; without `spaceId` for the whole wiki (workspace admin) | `TemplateDto` (201) | createTemplate |
+| PATCH | /api/templates/:id | `{pageId?,name?,description?}`; `pageId` replaces the text | `TemplateDto` | updateTemplate |
+| DELETE | /api/templates/:id | | 204; pages made from it stay | deleteTemplate |
 | GET | /api/pages/:id/revisions | | `RevisionDto[]` (no bodies) | listRevisions |
 | GET | /api/pages/:id/revisions/:version | | `RevisionDto` (with contentMd) | getRevision |
 | GET | /api/pages/:id/diff | `?from=&to=` | `DiffLine[]` | diff |

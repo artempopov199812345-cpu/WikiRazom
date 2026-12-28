@@ -11,8 +11,10 @@ import { AppPage, ConfirmModal, EmptyState, ErrorAlert, LoadingLines } from "../
 import { CreatePageModal } from "../components/CreatePageModal";
 import { DiagramPickerModal } from "../components/DiagramPickerModal";
 import { diagramHref, escapeLinkLabel } from "../diagrams";
+import { useMe } from "../components/AuthContext";
 import { CopyPageModal } from "../components/CopyPageModal";
 import { MovePageModal } from "../components/MovePageModal";
+import { SaveTemplateModal } from "../components/SaveTemplateModal";
 import { PageActionBar, type PageTabValue } from "../components/PageActionBar";
 import { PageAttachmentsTab } from "../components/PageAttachmentsTab";
 import { PageEditForm, type PageEditValues } from "../components/PageEditForm";
@@ -71,6 +73,7 @@ export function PagePage() {
 
 function PageScreen({ pageId }: { pageId: string }) {
     const navigate = useNavigate();
+    const me = useMe();
     const [searchParams, setSearchParams] = useSearchParams();
     const { hash } = useLocation();
     const { space: contextSpace, treeCache, setSpace, bumpTree, diagramRev, bumpProposals } = useSpaceContext();
@@ -113,6 +116,7 @@ function PageScreen({ pageId }: { pageId: string }) {
 
     const [createOpened, createHandlers] = useDisclosure(false);
     const [copyOpened, copyHandlers] = useDisclosure(false);
+    const [templateOpened, templateHandlers] = useDisclosure(false);
     const [moveOpened, moveHandlers] = useDisclosure(false);
     const [settingsOpened, settingsHandlers] = useDisclosure(false);
     const [permsOpened, permsHandlers] = useDisclosure(false);
@@ -146,6 +150,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     const canPropose = page ? atLeast(page.level, "propose") : false;
     const canComment = page ? atLeast(page.level, "comment") : false;
     const isPageAdmin = page?.level === "admin";
+    const managesTemplates = me.isAdmin || (contextSpace?.id === page?.spaceId && contextSpace?.level === "admin");
 
     // Entering from "create page" opens the editor straight away (?edit=1).
     const wantsEdit = searchParams.get("edit") === "1";
@@ -453,6 +458,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                         onVerify={() => void verify()}
                         onCreateChild={createHandlers.open}
                         onCopy={copyHandlers.open}
+                        onSaveTemplate={managesTemplates ? templateHandlers.open : undefined}
                         onMove={moveHandlers.open}
                         onInsertDiagram={pickerHandlers.open}
                         onSettings={settingsHandlers.open}
@@ -613,6 +619,7 @@ function PageScreen({ pageId }: { pageId: string }) {
             )}
 
             {page && <CopyPageModal opened={copyOpened} onClose={copyHandlers.close} page={page} />}
+            {page && managesTemplates && <SaveTemplateModal opened={templateOpened} onClose={templateHandlers.close} page={page} />}
 
             {page && canEdit && (
                 <>

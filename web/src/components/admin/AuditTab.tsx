@@ -28,6 +28,7 @@ const RESOURCE_LABELS: Record<string, string> = {
     token: "Токен",
     grant: "Доступ",
     attachment: "Вкладення",
+    template: "Шаблон",
     settings: "Налаштування",
     ai: "AI",
 };
@@ -59,6 +60,9 @@ const ACTION_LABELS: Record<string, string> = {
     "agent.update": "Змінено агента",
     "token.create": "Створено токен",
     "token.revoke": "Відкликано токен",
+    "template.create": "Створено шаблон",
+    "template.update": "Змінено шаблон",
+    "template.delete": "Видалено шаблон",
     "attachment.upload": "Завантажено вкладення",
     "attachment.delete": "Видалено вкладення",
     "webhook.create": "Створено вебхук",
