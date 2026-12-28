@@ -12,10 +12,11 @@ import { collectBlobs } from "./storage.js";
  *   sessions                   rows whose expires_at has passed.
  */
 import type { Db } from "./db.js";
+import { lockSpaceTree } from "./services.js";
 import type { SettingsStore } from "./settings/index.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** Rows removed per statement. */
+/** Rows removed per statement. Pages deleted together are not split, so a batch of pages may be larger. */
 export const PURGE_BATCH = 500;
 /** Delivered outbox rows are kept this long. The audit row is the record of the event. */
 export const DELIVERED_OUTBOX_DAYS = 7;
@@ -68,25 +69,32 @@ export async function purgeExpired(db: Db, settings: Settings, opts: { now?: Dat
     const trashDays = settings.get("data.trashRetentionDays");
     if (trashDays > 0) {
         const cutoff = daysAgo(trashDays);
-        result.pages = await inBatches(stop, async (limit) => {
-            const victims = await db.query<{ id: string }>(
-                `SELECT p.id FROM pages p
-                 WHERE p.deleted_at IS NOT NULL AND p.deleted_at < $1::timestamptz
-                   AND NOT EXISTS (SELECT 1 FROM pages c WHERE c.parent_id = p.id AND c.deleted_at IS NULL)
-                 ORDER BY p.deleted_at, p.id LIMIT $2`,
-                [cutoff, limit],
+        const spaces = await db.query<{ id: string }>("SELECT DISTINCT space_id AS id FROM pages WHERE deleted_at < $1::timestamptz", [cutoff]);
+        for (const space of spaces) {
+            result.pages += await inBatches(stop, (limit) =>
+                db.tx(async (t) => {
+                    // A page cannot come back from the trash while its deletion is being purged.
+                    await lockSpaceTree(t, space.id);
+                    // Pages deleted together share deleted_at and go together: a subpage that outlived its parent could be
+                    // restored to the root, past the restrictions of the parent.
+                    const victims = await t.query<{ id: string }>(
+                        `SELECT p.id FROM pages p
+                         WHERE p.space_id = $1 AND p.deleted_at < $2::timestamptz
+                           AND NOT EXISTS (SELECT 1 FROM pages c WHERE c.parent_id = p.id AND c.deleted_at IS NULL)
+                         ORDER BY p.deleted_at FETCH FIRST $3 ROWS WITH TIES`,
+                        [space.id, cutoff, limit],
+                    );
+                    if (victims.length === 0) return [];
+                    const ids = victims.map((v) => v.id);
+                    // Grants name their page by id, with no foreign key. They go first, so the access cache still finds the space.
+                    await t.query("DELETE FROM grants WHERE resource_type = 'page' AND resource_id = ANY($1::text[])", [ids]);
+                    // Revisions, comments, attachments, proposals and favourites cascade from the page row.
+                    await t.query("DELETE FROM pages WHERE id = ANY($1::text[])", [ids]);
+                    await collectBlobs(t);
+                    return ids;
+                }),
             );
-            if (victims.length === 0) return [];
-            const ids = victims.map((v) => v.id);
-            await db.tx(async (t) => {
-                // Grants name their page by id, with no foreign key. They go first, so the access cache still finds the space.
-                await t.query("DELETE FROM grants WHERE resource_type = 'page' AND resource_id = ANY($1::text[])", [ids]);
-                // Revisions, comments, attachments, proposals and favourites cascade from the page row.
-                await t.query("DELETE FROM pages WHERE id = ANY($1::text[])", [ids]);
-                await collectBlobs(t);
-            });
-            return ids;
-        });
+        }
     }
     return result;
 }

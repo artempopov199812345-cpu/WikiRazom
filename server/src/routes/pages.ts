@@ -138,6 +138,8 @@ function registerPageCrud(app: FastifyInstance, services: RouteCtx["services"]):
         return reply.code(204).send();
     });
 
+    app.post<PageIdRoute>("/api/pages/:id/undelete", async (req) => services.undeletePage(actorOf(req), req.params.id));
+
     app.post<PageIdRoute>("/api/pages/:id/verify", async (req) => {
         const body = parseWith(verifyPageBody, req.body);
         return services.verifyPage(actorOf(req), req.params.id, body);

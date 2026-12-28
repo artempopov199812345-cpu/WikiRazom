@@ -12,7 +12,7 @@ import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
 import { storeBlob, collectBlobs } from "./storage.js";
 import { checkUpload, sha256Hex } from "./attachments.js";
-import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash } from "./auth.js";
+import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash, sha256 } from "./auth.js";
 import { type Db, newId } from "./db.js";
 import { settingsFor } from "./settings/store.js";
 import { isPlausibleEmail, normalizeEmail, normalizeName } from "./identity.js";
@@ -25,7 +25,7 @@ import { IN_PROCESS_MAX_CHARS, lineDiffAsync, mergeResultAsync, type MergeResult
 import { countChangedLines, proposalLines } from "./proposal-stats.js";
 import { runSearch } from "./search/run.js";
 import { scheduleIndex, startSearchIndexer } from "./search/indexer.js";
-import { computeLevels, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
+import { computeLevels, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceAccessWithTrash, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
 import { DEFAULT_PAGE, decodeCursor, MAX_PAGE } from "./cursor.js";
 import { EXCERPT_SOURCE_CHARS, excerptOf } from "./discovery.js";
 import { pluralUk } from "./plural.js";
@@ -94,6 +94,7 @@ const WRITE_TOOL = {
     updatePage: "update_page",
     movePage: "update_page",
     deletePage: "update_page",
+    undeletePage: "update_page",
     verifyPage: "update_page",
     restoreRevision: "update_page",
     uploadAttachment: "update_page",
@@ -832,11 +833,11 @@ async function lockPage(t: Db, id: string): Promise<PageRow> {
 }
 
 /**
- * Serializes every tree change in one space. Called first inside a write transaction: creates, moves and
- * deletes wait for each other, so positions are allocated against committed siblings and a delete's subtree
+ * Serializes every tree change in one space. Called first inside a write transaction: creates, moves, deletes, restores
+ * and purges wait for each other, so positions are allocated against committed siblings and a delete's subtree
  * snapshot cannot miss a child that a concurrent create just added.
  */
-async function lockSpaceTree(t: Db, spaceId: string): Promise<void> {
+export async function lockSpaceTree(t: Db, spaceId: string): Promise<void> {
     // NO KEY UPDATE серіалізує зміни дерева, але не блокує KEY SHARE зовнішнього ключа Studio.
     await t.one("SELECT id FROM spaces WHERE id = $1 FOR NO KEY UPDATE", [spaceId]);
 }
@@ -903,6 +904,59 @@ function subtreeIds(live: { id: string; parent_id: string | null }[], rootId: st
         }
     }
     return out;
+}
+
+/** The actor must be admin on every page of a branch that goes to the trash or comes back, not only on its root. */
+function isBranchAdmin(levels: ReadonlyMap<string, Level>, branch: readonly string[]): boolean {
+    return branch.every((id) => atLeast(levels.get(id) ?? "none", "admin"));
+}
+
+interface TrashRow {
+    id: string;
+    parent_id: string | null;
+    title: string;
+    icon: string;
+    deleted_at: DbDate;
+    /** deleted_at in full precision, which a Date does not keep: one deletion stamps all its pages with the same moment. */
+    batch: string;
+    actor_type: string | null;
+    actor_id: string | null;
+}
+
+interface Deletion {
+    root: TrashRow;
+    /** The root and every page that was deleted together with it. */
+    pageIds: string[];
+    parentDeleted: boolean;
+}
+
+/**
+ * Deletions of a space the actor may undo, latest first. A page deleted on its own before its parent is a deletion of its
+ * own. The audit row of a deletion is written in the same transaction, so it has the same time.
+ */
+async function deletionsOf(db: Db, a: Actor, spaceId: string): Promise<Deletion[]> {
+    const rows = await db.query<TrashRow>(
+        `SELECT p.id, p.parent_id, p.title, p.icon, p.deleted_at, p.deleted_at::text AS batch, l.actor_type, l.actor_id
+         FROM pages p LEFT JOIN audit_log l ON l.ts = p.deleted_at AND l.action = 'page.delete' AND l.resource_id = p.id
+         WHERE p.space_id = $1 AND p.deleted_at IS NOT NULL ORDER BY p.deleted_at DESC, p.title, p.id`,
+        [spaceId],
+    );
+    const { levels } = await spaceAccessWithTrash(db, a, spaceId);
+    const batchOf = new Map(rows.map((row) => [row.id, row.batch]));
+    const batches = new Map<string, TrashRow[]>();
+    for (const row of rows) {
+        const batch = batches.get(row.batch);
+        if (batch) batch.push(row);
+        else batches.set(row.batch, [row]);
+    }
+    return rows
+        .filter((row) => row.parent_id === null || batchOf.get(row.parent_id) !== row.batch)
+        .map((root) => ({
+            root,
+            pageIds: subtreeIds(batches.get(root.batch)!, root.id),
+            parentDeleted: root.parent_id !== null && batchOf.has(root.parent_id),
+        }))
+        .filter((deletion) => isBranchAdmin(levels, deletion.pageIds));
 }
 
 /**
@@ -1902,7 +1956,7 @@ export async function spaceExport(db: Db, a: Actor, spaceId: string, batchSize =
 }
 
 function pageServices(db: Db): Part<
-    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "movePage" | "deletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
+    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "movePage" | "deletePage" | "listTrash" | "undeletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
 > {
     return {
         async getPage(a, id) {
@@ -2066,15 +2120,52 @@ function pageServices(db: Db): Part<
                     [row.space_id],
                 );
                 const subtree = subtreeIds(live, id);
-                if (subtree.some((n) => !atLeast(levels.get(n) ?? "none", "admin"))) {
-                    throw forbidden("Немає права адміністратора на всі сторінки гілки");
-                }
+                if (!isBranchAdmin(levels, subtree)) throw forbidden("Немає права адміністратора на всі сторінки гілки");
                 const removed = await t.query<{ id: string }>(
                     "UPDATE pages SET deleted_at = now() WHERE id = ANY($1::text[]) AND deleted_at IS NULL RETURNING id",
                     [subtree],
                 );
                 await audit(t, a, "page.delete", "page", id, { title: row.title, removed: removed.length });
             });
+        },
+
+        async listTrash(a, spaceId) {
+            const s = scope(db, a);
+            await spaceFor(s, spaceId);
+            const deletions = await deletionsOf(db, a, spaceId);
+            await s.names.prefetchRefs(deletions.map(({ root }) => ({ type: root.actor_type ?? "user", id: root.actor_id })));
+            const keepDays = settingsFor(db).get("data.trashRetentionDays");
+            return Promise.all(
+                deletions.map(async ({ root, pageIds, parentDeleted }) => ({
+                    id: root.id,
+                    title: root.title,
+                    icon: root.icon,
+                    pages: pageIds.length,
+                    deletedAt: toIso(root.deleted_at),
+                    deletedBy: root.actor_type ? await s.names.ref(root.actor_type, root.actor_id) : null,
+                    parentDeleted,
+                    purgeAt: keepDays > 0 ? toIso(new Date(toMs(root.deleted_at) + keepDays * DAY_MS)) : null,
+                })),
+            );
+        },
+
+        async undeletePage(a, id) {
+            requireTool(a, WRITE_TOOL.undeletePage);
+            const missing = "Сторінку не знайдено в кошику";
+            const page = plausibleId(id)
+                ? await db.one<{ space_id: string }>("SELECT space_id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL", [id])
+                : undefined;
+            if (!page) throw notFound(missing);
+            await db.tx(async (t) => {
+                await lockSpaceTree(t, page.space_id);
+                const deletion = (await deletionsOf(t, a, page.space_id)).find(({ root }) => root.id === id);
+                if (!deletion) throw notFound(missing);
+                // At the root instead, the page could reach readers its parent kept out.
+                if (deletion.parentDeleted) throw conflict("Батьківська сторінка теж у кошику: спершу відновіть її");
+                await t.query("UPDATE pages SET deleted_at = NULL WHERE id = ANY($1::text[])", [deletion.pageIds]);
+                await audit(t, a, "page.undelete", "page", id, { title: deletion.root.title, restored: deletion.pageIds.length });
+            });
+            return pageDtoById(db, a, id);
         },
 
         async verifyPage(a, id, i) {
@@ -2955,6 +3046,7 @@ function adminServices(db: Db): Part<
     | "listUsers"
     | "createUser"
     | "updateUser"
+    | "changePassword"
     | "listGroups"
     | "createGroup"
     | "setGroupMembers"
@@ -3034,6 +3126,18 @@ function adminServices(db: Db): Part<
             // After the commit, so no request can re-cache the old state in between.
             forgetUser(db, id);
             return userDto(await userRow(db, id));
+        },
+
+        async changePassword(a, i) {
+            if (a.type !== "user") throw forbidden("Потрібен обліковий запис людини");
+            const hash = await hashPassword(checkPassword(db, i.password));
+            await db.tx(async (t) => {
+                const changed = await t.one("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2 RETURNING id", [a.id, i.verifiedHash, hash]);
+                if (!changed) throw conflict("Пароль щойно змінили. Увійдіть ще раз");
+                await t.query("DELETE FROM sessions WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2::text", [a.id, i.keepSession ? sha256(i.keepSession) : null]);
+                await audit(t, a, "user.update", "user", a.id, { changed: ["password"] });
+            });
+            forgetUser(db, a.id);
         },
 
         async listGroups(a) {

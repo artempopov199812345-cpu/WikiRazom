@@ -1,9 +1,19 @@
 import { Document, HeadingLevel, Paragraph, TextRun, Packer, ExternalHyperlink, Table, TableCell, TableRow, WidthType, ImageRun, type ParagraphChild } from "docx";
 import { marked, type Token } from "marked";
+import { type ImageTag, readImageTag } from "../../server/src/content/images.js";
+
+/** Tokens of an image stored as HTML (it has a width or a caption): the image, then its caption on a line of its own. */
+function withImages(token:Token):(Token & Pick<ImageTag,"width">)[] {
+    const image=token.type==="html"?readImageTag(token.raw):undefined;
+    if(!image)return [token];
+    const {url,alt,width,caption}=image;
+    const text=(value:string)=>({type:"text",raw:value,text:value});
+    return [{type:"image",raw:token.raw,href:url,text:alt,width},...(caption?[{type:"br",raw:""},{type:"em",raw:caption,text:caption,tokens:[text(caption)]}]:[])];
+}
 
 async function inline(tokens:Token[], bold=false, italics=false):Promise<ParagraphChild[]> {
     const out:ParagraphChild[]=[];
-    for(const t of tokens){
+    for(const t of tokens.flatMap(withImages)){
         if(t.type==="strong"||t.type==="em"){
             out.push(...await inline(t.tokens ?? [],bold||t.type==="strong",italics||t.type==="em"));
         } else if(t.type==="link"||t.type==="image"){
@@ -17,7 +27,7 @@ async function inline(tokens:Token[], bold=false, italics=false):Promise<Paragra
                     const blob=await r.blob();
                     if(!["image/jpeg","image/png","image/gif"].includes(blob.type))throw Error();
                     const bitmap=await createImageBitmap(blob);
-                    const scale=Math.min(1,570/bitmap.width,780/bitmap.height);
+                    const scale=Math.min(1,570/bitmap.width,780/bitmap.height,(t.width??bitmap.width)/bitmap.width);
                     const transformation={width:Math.round(bitmap.width*scale),height:Math.round(bitmap.height*scale)};
                     bitmap.close();
                     out.push(new ImageRun({type:blob.type==="image/jpeg"?"jpg":blob.type==="image/gif"?"gif":"png",data:new Uint8Array(await blob.arrayBuffer()),transformation}));

@@ -11,6 +11,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | --- | --- | --- | --- | --- |
 | GET | /api/health | | `{ok:true}` | — |
 | POST | /api/auth/login | `{email,password}` | `{id,name,email,isAdmin}` + cookie | — |
+| POST | /api/auth/password | `{currentPassword,newPassword}` | 204; 403 for a wrong current password (counts towards the login lock), for agents and where Keycloak sign-in is required. Ends the person's other sessions | changePassword |
 | POST | /api/auth/logout | | 204 | — |
 | POST | /api/auth/logout-all | | 204 | Усі браузерні сесії поточного користувача вікі |
 | GET | /api/auth/me | | `{id,name,email,isAdmin,tourSeen}` (agents: no `tourSeen`) or 401 | — |
@@ -27,7 +28,9 @@ Lists return plain JSON arrays. `204` responses have no body.
 | POST | /api/pages | `{spaceId,parentId?,title,contentMd?,status?,tags?,reviewIntervalDays?,message?}` | `PageDto` | createPage |
 | PATCH | /api/pages/:id | `{baseVersion,title?,contentMd?,status?,tags?,reviewIntervalDays?,ownerId?,message?}` | `PageDto` (409 on stale baseVersion) | updatePage |
 | POST | /api/pages/:id/move | `{parentId,position?}` | `PageDto` | movePage |
-| DELETE | /api/pages/:id | | 204 | deletePage |
+| DELETE | /api/pages/:id | | 204 (with its subpages, to the trash of the space) | deletePage |
+| GET | /api/spaces/:id/trash | | `TrashItemDto[]`, deletions the caller could undo (admin on every page), latest first | listTrash |
+| POST | /api/pages/:id/undelete | | `PageDto`: the page and what was deleted with it, back in place (409 while its parent is in the trash) | undeletePage |
 | POST | /api/pages/:id/verify | `{baseVersion}` (the version the reviewer read) | `PageDto` (409 when the page has moved on) | verifyPage |
 | GET | /api/pages/:id/revisions | | `RevisionDto[]` (no bodies) | listRevisions |
 | GET | /api/pages/:id/revisions/:version | | `RevisionDto` (with contentMd) | getRevision |
@@ -73,7 +76,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/admin/digest/preview | | `{title,week,text,channels,generatedAt}` | Digest.preview |
 | POST | /api/admin/digest/send | | `{week,sentAt,trigger,results:[{channel,ok,error}]}` | Digest.send |
 
-**Вебхуки.** Події: `page.create`, `page.update`, `page.delete`, `page.verify`, `proposal.create`, `proposal.accept`,
+**Вебхуки.** Події: `page.create`, `page.update`, `page.delete`, `page.undelete`, `page.verify`, `proposal.create`, `proposal.accept`,
 `proposal.reject`, `comment.add`, `page.acknowledge`, `attachment.upload`, `diagram.create`; підписка на точну назву або категорію (`page.*`).
 Кожна доставка: POST з JSON `{event,id,at,actor{type,id,name},resource{type,id},spaceId,detail}` і заголовками
 `X-WikiRazom-Event`, `X-WikiRazom-Delivery`, `X-WikiRazom-Timestamp` (Unix-секунди), `X-WikiRazom-Signature: sha256=HMAC-SHA256(секрет, "<timestamp>.<delivery>.<тіло>")`.

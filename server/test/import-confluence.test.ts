@@ -6,6 +6,7 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ImportSources } from "../src/import/sources.js";
 import { hashPassword } from "../src/auth.js";
+import { pixelSize } from "../src/attachments.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
 import { ConfluenceClient } from "../src/import/confluence/client.js";
@@ -20,7 +21,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directoryExport } from "./helpers/confluence-directory.js";
-import type { Actor } from "../src/types.js";
+import { pngOf } from "./helpers/image-fixtures.js";
+import { type Actor, notFound } from "../src/types.js";
 import { FakeConfluence } from "./helpers/confluence-fake.js";
 
 let db: Db;
@@ -848,5 +850,80 @@ describe("Confluence import files", () => {
         } finally {
             save.mockRestore();
         }
+    });
+});
+
+describe("Confluence import: image sizes", () => {
+    const image = (name: string, attrs: string, holder = ""): string => `<ac:image ${attrs}><ri:attachment ri:filename="${name}">${holder}</ri:attachment></ac:image>`;
+    const textOf = async (title: string): Promise<string> => {
+        const space = await svc.getSpace(admin, "IMG");
+        return (await svc.getPage(admin, (await svc.getTree(admin, space.id)).find((node) => node.title === title)!.id)).contentMd;
+    };
+
+    beforeAll(() => {
+        fake.spaces.push({ key: "IMG", name: "Картинки" });
+        fake.pages.push(
+            { id: "img1", space: "IMG", title: "Схеми", storage: `<p>${image("wide.png", 'ac:height="250"')}${image("wide.png", 'ac:width="120"')}${image("notes.png", "")}</p>` },
+            { id: "img2", space: "IMG", title: "Чужа схема", storage: `<p>${image("wide.png", 'ac:height="100"', '<ri:page ri:content-title="Схеми"/>')}</p>` },
+        );
+        fake.attachments.push(
+            { id: "img-a1", pageId: "img1", title: "wide.png", data: pngOf(1600, 800), mediaType: "image/png" },
+            { id: "img-a2", pageId: "img1", title: "notes.png", data: pngOf(10, 10), mediaType: "image/png" },
+        );
+        fake.comments.push({ id: "img-c1", pageId: "img1", author: "olena", created: "2025-05-01T09:00:00.000Z", body: `<p>Див. ${image("wide.png", 'ac:width="50"')}</p>` });
+    });
+
+    it("keeps widths and works them out of heights by the size of the file, also one attached to another page", async () => {
+        const { byTitle } = await runImport({ select: { spaces: ["IMG"] } });
+
+        expect(byTitle("Схеми").action).toBe("created");
+        const text = await textOf("Схеми");
+        const href = /src="([^"]+)"/.exec(text)![1];
+        expect(text.split("\n\n").slice(0, 2)).toEqual([`<img alt="wide.png" src="${href}" width="500">`, `<img alt="wide.png" src="${href}" width="120">`]);
+        expect(text).toMatch(/!\[notes\.png\]\(\/api\/attachments\/[^)]+\)$/);
+        expect(await textOf("Чужа схема")).toBe(`<img alt="wide.png" src="${href}" width="200">`);
+    });
+
+    it("gives the sizes to pages imported without them, and then changes nothing more", async () => {
+        const sized = await textOf("Схеми");
+        await db.query("UPDATE pages SET content_md = 'Без розмірів' WHERE title = 'Схеми'");
+
+        const again = await runImport({ select: { spaces: ["IMG"] }, reconvert: true });
+
+        expect(again.byTitle("Схеми").action).toBe("updated");
+        expect(await textOf("Схеми")).toBe(sized);
+        expect((await runImport({ select: { spaces: ["IMG"] }, reconvert: true })).byTitle("Схеми").action).toBe("skipped");
+    });
+
+    it("keeps the old version of a file while a page in the trash shows it", async () => {
+        const space = await svc.getSpace(admin, "IMG");
+        const trashed = (await svc.getTree(admin, space.id)).find((node) => node.title === "Чужа схема")!.id;
+        const href = /\/api\/attachments\/([^"]+)/.exec(await textOf("Чужа схема"))![1];
+        await svc.deletePage(admin, trashed);
+        const file = fake.attachments.find((attachment) => attachment.id === "img-a1")!;
+        Object.assign(file, { version: 2, data: pngOf(1000, 500) });
+
+        expect((await runImport({ select: { spaces: ["IMG"] } })).byTitle("Схеми").action).toBe("updated");
+
+        expect(await textOf("Схеми")).not.toContain(href);
+        await svc.undeletePage(admin, trashed);
+        expect(pixelSize((await svc.getAttachment(admin, href)).data)).toEqual({ width: 1600, height: 800 });
+    });
+
+    it("leaves the image unsized when its file is removed from the wiki during the run", async () => {
+        await db.query("UPDATE pages SET content_md = 'Без розмірів' WHERE title = 'Чужа схема'");
+        const services: Services = { ...svc, getAttachment: () => Promise.reject(notFound()) };
+
+        const { byTitle } = await runImport({ select: { spaces: ["IMG"] }, reconvert: true, services });
+
+        expect(byTitle("Чужа схема").action).toBe("updated");
+        expect(await textOf("Чужа схема")).toMatch(/^!\[wide\.png\]\(\/api\/attachments\/[^)]+\)$/);
+    });
+
+    it("writes the image of a comment without a tag, which comments would show as text", async () => {
+        const bodies = await db.query<{ body: string }>("SELECT c.body FROM comments c JOIN pages p ON p.id = c.page_id WHERE p.title = 'Схеми'");
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0].body).toContain("![wide.png](/api/attachments/");
+        expect(bodies[0].body).not.toContain("<img");
     });
 });

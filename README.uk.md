@@ -73,7 +73,7 @@ npm run quickstart
 за бажанням, список просторів (без списку - усі простори). **Секрет показується один раз** у відповіді на створення
 або на `rotateSecret: true`; у списку його немає.
 
-**Події** - назви з журналу аудиту: `page.create`, `page.update`, `page.delete`, `page.verify`, `proposal.create`,
+**Події** - назви з журналу аудиту: `page.create`, `page.update`, `page.delete`, `page.undelete`, `page.verify`, `proposal.create`,
 `proposal.accept`, `proposal.reject`, `comment.add`, `attachment.upload`, `diagram.create`. Підписка - точна назва або
 категорія: `page.*`. Події з журналу, що сталися до створення вебхука, не доставляються.
 

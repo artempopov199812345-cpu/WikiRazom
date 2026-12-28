@@ -650,7 +650,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                     <ConfirmModal
                         opened={deleteOpened}
                         title="Видалити сторінку?"
-                        message="Сторінку та всі її підсторінки буде видалено. Цю дію не можна скасувати з інтерфейсу."
+                        message="Сторінка з усіма підсторінками потрапить у кошик простору. Повернути її зможе адміністратор простору."
                         confirmLabel="Видалити"
                         loading={deleting}
                         onConfirm={() => void remove()}

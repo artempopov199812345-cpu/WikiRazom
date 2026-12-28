@@ -10,14 +10,16 @@
  *
  * The editor holds one as BlockNote's toggleListItem. BlockNote reads this form, but writes a toggle as a bullet, so the
  * editor and the server's normalizer write documents through writeMarkdown: it writes the toggles and hands every other
- * block to BlockNote. Pure and without imports: the browser bundle uses it as well.
+ * block to BlockNote. Pure: the browser bundle uses it as well.
  */
+import { escapeAttribute, escapeText, oneLine } from "./html.js";
 
 /** The editor's block type for a collapsible block. */
 export const COLLAPSIBLE_TYPE = "toggleListItem";
 
 export interface MarkdownBlock {
     type: string;
+    props?: Record<string, unknown>;
     content?: unknown;
     children?: MarkdownBlock[];
 }
@@ -81,12 +83,6 @@ function summaryHtml(content: unknown): string {
         })
         .join("");
 }
-
-const oneLine = (text: string): string => text.replace(/\s*[\r\n]+\s*/g, " ");
-
-/** Escapes what HTML would read as markup: "<" always, "&" only where it would start a character reference. */
-const escapeText = (text: string): string => text.replace(/&(?=#?[a-z0-9]+;)/gi, "&amp;").replace(/</g, "&lt;");
-const escapeAttribute = (text: string): string => text.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
 
 const DETAILS_OPEN = /<details(?=[\s>])[^>]*>/i;
 const DETAILS_CLOSE = /<\/details\s*>/i;

@@ -110,6 +110,30 @@ describe("retention", () => {
         expect(await count("audit_log WHERE ts < now() - interval '30 days'")).toBe(0);
     }, 120_000);
 
+    it("purges a deleted branch whole even when it is larger than a batch, so no subpage outlives its parent", async () => {
+        const svc = createServices(db);
+        const parent = await svc.createPage(admin, { spaceId, title: "Гілка", contentMd: "" });
+        await db.query(
+            `INSERT INTO pages (id, space_id, parent_id, title, position, created_by_type, created_by_id, updated_by_type, updated_by_id)
+             SELECT 'branch-' || n, $1, $2, 'Підсторінка ' || n, n, 'user', $3, 'user', $3 FROM generate_series(1, ${PURGE_BATCH + 50}) n`,
+            [spaceId, parent.id, admin.id],
+        );
+        const single = await svc.createPage(admin, { spaceId, title: "Окрема", contentMd: "" });
+        await svc.deletePage(admin, parent.id);
+        await svc.deletePage(admin, single.id);
+        await db.query("UPDATE pages SET deleted_at = deleted_at - interval '40 days' WHERE deleted_at > now() - interval '1 hour'");
+
+        // The pass is stopped after its first batch of pages.
+        let batches = 0;
+        const counted: Db = { ...db, query: db.query.bind(db), one: db.one.bind(db), tx: async (fn) => db.tx(fn).finally(() => batches++) };
+        const result = await purgeExpired(counted, settings, { stop: () => batches > 0 });
+
+        expect(result.pages).toBe(PURGE_BATCH + 51);
+        expect(await count("pages WHERE id LIKE 'branch-%' OR id = $1", [parent.id])).toBe(0);
+        expect(await count("pages WHERE id = $1", [single.id])).toBe(1);
+        expect((await purgeExpired(db, settings)).pages).toBe(1);
+    }, 60_000);
+
     it("runs no pass after stop, and waits for the pass in progress", async () => {
         const job = new RetentionJob(db, settings);
         job.start();

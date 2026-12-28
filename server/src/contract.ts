@@ -117,6 +117,18 @@ export interface TreeNode {
     reviewIntervalDays: number | null;
 }
 
+/** One deletion in a space's trash: the page someone deleted and the subpages that went with it. */
+export interface TrashItemDto {
+    id: string;
+    title: string;
+    icon: string; // one emoji, or '' for none
+    pages: number; // pages this deletion removed, the page itself included
+    deletedAt: string;
+    deletedBy: ActorRef | null; // null when the audit log no longer holds the deletion
+    parentDeleted: boolean; // the parent page is in the trash too and has to come back first
+    purgeAt: string | null; // when data.trashRetentionDays removes it for good; null while that is off
+}
+
 export interface PageDto {
     id: string;
     spaceId: string;
@@ -356,6 +368,10 @@ export interface Services {
     // needs "edit" on page and on the new parent/space; no cycles
     movePage(a: Actor, id: string, i: { parentId: string | null; position?: number }): Promise<PageDto>;
     deletePage(a: Actor, id: string): Promise<void>; // needs "admin" on page; soft delete incl. subtree
+    // deletions the actor could undo, latest first: "admin" on every page of each, the same rule as deletePage
+    listTrash(a: Actor, spaceId: string): Promise<TrashItemDto[]>;
+    // brings back a page of listTrash with everything its deletion removed, to its old place; 409 while its parent is in the trash
+    undeletePage(a: Actor, id: string): Promise<PageDto>;
     verifyPage(a: Actor, id: string, i: { baseVersion: number }): Promise<PageDto>; // needs "edit"; baseVersion must equal the current version (else 409); sets verified_at=now, verified_by
     // readable stale pages, most overdue first; summaries (no bodies). limit default 50 (max 201 internally, see routes); cursor from the last item
     listStale(a: Actor, i?: { spaceId?: string; limit?: number; cursor?: string }): Promise<PageSummaryDto[]>;
@@ -412,6 +428,11 @@ export interface Services {
     /** With `passwordHash` (an import only, never from the API): the hash another system made, kept until the next sign-in. */
     createUser(a: Actor, i: { email: string; name: string; isAdmin?: boolean; disabled?: boolean } & ({ password: string } | { passwordHash: string })): Promise<UserDto>;
     updateUser(a: Actor, id: string, i: { name?: string; isAdmin?: boolean; disabled?: boolean; password?: string }): Promise<UserDto>;
+    /**
+     * People only: the actor's own password. `verifiedHash` is the stored hash the caller checked the current password
+     * against; a password changed since then is a 409. Ends the person's sessions except `keepSession` (a session token).
+     */
+    changePassword(a: Actor, i: { password: string; verifiedHash: string; keepSession?: string }): Promise<void>;
     listGroups(a: Actor): Promise<GroupDto[]>;
     createGroup(a: Actor, i: { name: string; description?: string }): Promise<GroupDto>;
     // not allowed for "everyone". expected: the membership the caller saw; when given and the group has changed since, 409 (no overwrite)

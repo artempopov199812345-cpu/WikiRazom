@@ -96,13 +96,13 @@ jsdom) and turned into Markdown, then passed through `normalizeMarkdown` so the 
 | `h1`–`h6`, `p`, `strong`/`em`/`code`/`s`, `ul`/`ol`/`li`, `blockquote`, `hr`, `br` | Same constructs. `h1` becomes `##`: the page title is the top heading |
 | `pre`, `code` and `noformat` macros (CDATA body, `language` parameter) | Fenced code block |
 | `table` | GFM table. Header row from `th` or from the first row. Cells with `colspan`/`rowspan`, nested tables or block content are flattened; the page gets a warning |
-| `ac:image` | Image, always a block of its own, as the editor keeps no image inside text: a paragraph, emphasis or link around it is split, and it follows a list item. An image in a heading, a table cell or a quote follows that block (a cell keeps a link to the file in its place); the page gets an `image-moved` warning |
+| `ac:image` | Image, always a block of its own, as the editor keeps no image inside text: a paragraph, emphasis or link around it is split, and it follows a list item. An image in a heading, a checklist, a table cell or a quote follows that block (a cell keeps a link to the file in its place); the page gets an `image-moved` warning |
 | `ac:task-list` | `- [ ]` / `- [x]` checklist |
 | `ac:link` + `ri:page` | `[title](/p/<id>)` when the target is imported; otherwise a link to the original Confluence URL and a warning |
 | `ac:link` + `ri:attachment` | `[file](/api/attachments/<id>)` |
 | `ac:link` + `ri:user` | The user's display name as text |
 | `ac:link` + `ri:url`, `a href` | `[text](url)` |
-| `ac:image` + `ri:attachment` / `ri:url` | `![alt](/api/attachments/<id>)` / `![alt](url)` |
+| `ac:image` + `ri:attachment` / `ri:url` | `![alt](/api/attachments/<id>)` / `![alt](url)`; one that was resized keeps its width as [`<img … width>`](image-size.md). Confluence often stores a height alone: the width then follows from the pixel size of the file, and stays unset when the file is not in the wiki |
 | `ac:emoticon` | Emoji |
 | `ac:inline-comment-marker` | Its text |
 
@@ -118,6 +118,7 @@ Macros (`ac:structured-macro`), through a registry so a team can add converters 
 | `view-file`, `viewpdf`, `viewdoc`, `viewxls`, `viewppt`, `multimedia` | Link to the attachment |
 | `widget` (embedded video or page) | Link to its address |
 | `attachments` | List of links to the page's attachments |
+| `lref-gdrive-file` (Google Drive for Confluence) | Link to the file in Google Drive, which read mode shows as a card (see [google.md](google.md)) |
 | `status` | `**TEXT**` |
 | `excerpt` | Its body |
 | `include`, `excerpt-include` | Link to the included page |
@@ -388,8 +389,8 @@ than the import put it: the table keeps no Confluence parent to tell a local mov
 
 Attachments are recorded with their Confluence version. A new file version does not change the page version in Confluence,
 so every run lists the files of every imported page (one request per page): a new or changed file makes the page an update
-(or a conflict). The old file is removed once the page is rewritten and no live page links to it any more; a page in
-conflict keeps it. A file the wiki refused (type, size, antivirus) is remembered and tried again only when it or its page
+(or a conflict). The old file is removed once the page is rewritten and no page links to it any more, those in the
+trash included; a page in conflict keeps it. A file the wiki refused (type, size, antivirus) is remembered and tried again only when it or its page
 changes; a network failure is tried again on the next run.
 
 The record key is the Confluence address given with `--url`. A space that already holds pages imported from another

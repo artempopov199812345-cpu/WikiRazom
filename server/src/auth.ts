@@ -3,7 +3,10 @@ import { promisify } from "node:util";
 import type { Db } from "./db.js";
 import { newId } from "./db.js";
 import { settingsFor } from "./settings/store.js";
-import { type Actor, badRequest, isLevel, type Level, type TokenScope } from "./types.js";
+import { type Actor, badRequest, isLevel, type Level, type TokenScope, unauthorized } from "./types.js";
+
+/** One answer for an unknown email and a wrong password, so that a sign-in does not show which accounts exist. */
+export const WRONG_CREDENTIALS = "Невірна пошта або пароль";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 const pbkdf2 = promisify(pbkdf2Cb);
@@ -54,10 +57,17 @@ export async function verifyPassword(password: string, stored: string): Promise<
     return timingSafeEqual(key, expected);
 }
 
-/** After a sign-in proved the password: an imported hash is replaced by this server's own, unless it changed meanwhile. */
-export async function upgradePasswordHash(db: Db, userId: string, password: string, stored: string): Promise<void> {
-    if (!pkcs5s2(stored)) return;
-    await db.query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2", [userId, stored, await hashPassword(password)]);
+/**
+ * After a sign-in proved the password: an imported hash is replaced by this server's own, unless it changed meanwhile.
+ * Returns the hash the password now belongs to.
+ */
+export async function upgradePasswordHash(db: Db, userId: string, password: string, stored: string): Promise<string> {
+    if (!pkcs5s2(stored)) return stored;
+    const upgraded = await hashPassword(password);
+    if (await db.one("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2 RETURNING id", [userId, stored, upgraded])) return upgraded;
+    // Another sign-in with this password may have upgraded it first; after a change of password nothing matches.
+    const current = await db.one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [userId]);
+    return current && (await verifyPassword(password, current.password_hash)) ? current.password_hash : stored;
 }
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -191,13 +201,21 @@ export const sessionDaysOf = (db: Db): number => settingsFor(db).get("security.s
 /** Idle limit of a session in hours (security.sessionIdleHours); 0 turns the limit off. */
 export const sessionIdleHoursOf = (db: Db): number => settingsFor(db).get("security.sessionIdleHours");
 
-export async function createSession(db: Db, userId: string, mfa=false): Promise<string> {
+/**
+ * A new session. `passwordHash` is the hash a password sign-in was checked against: it must still be the user's. The row
+ * lock makes a change of password, or switching the account off, either come first and refuse the session here, or wait
+ * and end it with the others.
+ */
+export async function createSession(db: Db, userId: string, mfa=false, passwordHash: string | null = null): Promise<string> {
     const token = (mfa?"mfa.":"")+randomBytes(32).toString("base64url");
-    await db.query(
+    const created = await db.one(
         `INSERT INTO sessions (token_hash, user_id, expires_at, last_seen_at)
-         VALUES ($1, $2, now() + $3::int * interval '1 day', now())`,
-        [sha256(token), userId, sessionDaysOf(db)],
+         SELECT $1, id, now() + $3::int * interval '1 day', now() FROM users
+         WHERE id = $2 AND NOT disabled AND ($4::text IS NULL OR password_hash = $4) FOR SHARE
+         RETURNING user_id`,
+        [sha256(token), userId, sessionDaysOf(db), passwordHash],
     );
+    if (!created) throw unauthorized(WRONG_CREDENTIALS);
     return token;
 }
 

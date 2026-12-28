@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IMPORT_LABELS } from "../src/import/confluence/labels.js";
 import { defaultMacros } from "../src/import/confluence/macros.js";
-import { type StorageContext, storageToMarkdown } from "../src/import/confluence/storage.js";
+import { imagesSizedByHeight, type StorageContext, storageToMarkdown } from "../src/import/confluence/storage.js";
 import { StorageParseError } from "../src/import/confluence/xml.js";
 import { normalizeMarkdown } from "../src/markdown.js";
 
@@ -194,6 +194,90 @@ describe("links, files and people", () => {
         expect(result.warnings).toEqual([{ code: "image-moved" }, { code: "image-moved" }, { code: "image-moved" }]);
     });
 
+    it("moves the images of a checklist after it, so the wiki keeps them", async () => {
+        const image = '<ac:image><ri:attachment ri:filename="plan.png"/></ac:image>';
+        const task = (text: string): string => `<ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>${text}</ac:task-body></ac:task>`;
+        const result = convert(`<ac:task-list>${task(`Глянути ${image} завтра`)}${task("Закрити")}</ac:task-list>`);
+        expect(await normalizeMarkdown(result.markdown)).toBe("* [ ] Глянути завтра\n* [ ] Закрити\n\n![plan.png](/api/attachments/att1)");
+        expect(result.warnings).toEqual([{ code: "image-moved" }]);
+    });
+
+    describe("image size", () => {
+        const sized = (attrs: string, extra?: Partial<StorageContext>): string => md(`<p><ac:image ${attrs}><ri:attachment ri:filename="plan.png"/></ac:image></p>`, extra);
+        const tag = (width: number): string => `<img alt="plan.png" src="/api/attachments/att1" width="${width}">`;
+        const imageSize = () => ({ width: 1600, height: 800 });
+
+        it("keeps the width, and works it out from the file when Confluence holds only the height", () => {
+            expect(sized('ac:width="300"')).toBe(tag(300));
+            expect(sized('ac:width="300px" ac:height="999"', { imageSize })).toBe(tag(300));
+            expect(sized('ac:height="250"', { imageSize })).toBe(tag(500));
+        });
+
+        it("leaves an image unsized when its width cannot be told", () => {
+            const plain = "![plan.png](/api/attachments/att1)";
+            expect(sized('ac:height="250"')).toBe(plain);
+            expect(sized('ac:height="250"', { imageSize: () => undefined })).toBe(plain);
+            expect(sized('ac:width="50%"')).toBe(plain);
+            expect(sized('ac:thumbnail="true"', { imageSize })).toBe(plain);
+        });
+
+        it("names the attached images whose file has to be measured", () => {
+            const image = (attrs: string, inner: string): string => `<ac:image ${attrs}>${inner}</ac:image>`;
+            const file = (name: string, holder = ""): string => `<ri:attachment ri:filename="${name}">${holder}</ri:attachment>`;
+            expect(
+                imagesSizedByHeight(
+                    `<table><tr><td>${image('ac:height="250"', file("a.png"))}</td></tr></table>` +
+                        image('ac:height="250"', file("b.png", '<ri:page ri:content-title="Довідник"/>')) +
+                        image('ac:height="250" ac:width="10"', file("c.png")) +
+                        image("", file("d.png")) +
+                        image('ac:height="250"', '<ri:url ri:value="https://img.example.test/e.png"/>'),
+                ),
+            ).toEqual([{ fileName: "a.png" }, { fileName: "b.png", page: { title: "Довідник" } }]);
+        });
+
+        it("lifts a sized image out of text, headings, links and table cells, a cell keeping a link to it", async () => {
+            const image = '<ac:image ac:alt="схема *1*" ac:width="300"><ri:attachment ri:filename="plan.png"/></ac:image>';
+            const shown = '<img alt="схема *1*" src="/api/attachments/att1" width="300">';
+            const link = "[схема \\*1\\*](/api/attachments/att1)";
+            expect(md(`<p>До <strong>жирний ${image}</strong> після</p>`)).toBe(`До **жирний**\n\n${shown}\n\nпісля`);
+            expect(md(`<h2>Схема ${image}</h2>`)).toBe(`### Схема\n\n${shown}`);
+            expect(md(`<p><a href="https://example.test/x">${image}</a></p>`)).toBe(`[схема \\*1\\*](https://example.test/x)\n\n${shown}`);
+            const table = md(`<table><tr><th>Фото</th></tr><tr><td>${image}</td></tr></table>`);
+            expect(table).toContain(link);
+            expect(table.endsWith(`\n\n${shown}`)).toBe(true);
+            expect(await normalizeMarkdown(shown)).toBe(shown);
+        });
+
+        it("leaves code samples of an image alone, inline and in a block", () => {
+            for (const sample of ['<img alt="Logo" src="/logo.png">', '<img alt="Logo" src="/logo.png" width="9">', "![Logo](/logo.png)"]) {
+                const escaped = sample.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                expect(md(`<p>Тег <strong><code>${escaped}</code></strong> тут</p>`)).toBe(`Тег **\`${sample}\`** тут`);
+                expect(md(`<h2><code>${escaped}</code></h2>`)).toBe(`### \`${sample}\``);
+                expect(md(macro("code", `<ac:plain-text-body><![CDATA[${sample}]]></ac:plain-text-body>`), { plainImages: true })).toBe(`\`\`\`\n${sample}\n\`\`\``);
+            }
+        });
+
+        it("writes images without a width for a text shown without HTML", () => {
+            expect(sized('ac:width="300"', { plainImages: true })).toBe("![plan.png](/api/attachments/att1)");
+        });
+
+        it("lifts the image of a list inside a table cell as well", () => {
+            const table = md('<table><tr><th>Кроки</th></tr><tr><td><ul><li>Крок <ac:image ac:width="300"><ri:attachment ri:filename="plan.png"/></ac:image></li></ul></td></tr></table>');
+            expect(table).toContain("[plan.png](/api/attachments/att1)");
+            expect(table.endsWith(`\n\n${tag(300)}`)).toBe(true);
+            expect(table.match(/<img/g)).toHaveLength(1);
+        });
+
+        it("refuses a page with the character that marks images, which XML does not allow", () => {
+            expect(() => md("<p>\u00010\u0001</p>")).toThrow("Некоректний формат сторінки");
+            expect(() => md("<p>&#1;0&#1;</p>")).toThrow("Некоректний формат сторінки");
+        });
+
+        it("does not take the same text in a paragraph for an image", () => {
+            expect(md('<p>&lt;img alt="" src="/x" width="1"&gt;</p>')).toBe('\\<img alt="" src="/x" width="1"\\>');
+        });
+    });
+
     it("writes a mention as the person's name, or reports an unknown person", () => {
         const result = convert('<p><ac:link><ri:user ri:userkey="u1"/></ac:link>, <ac:link><ri:user ri:username="ghost"/></ac:link></p>');
         expect(result.markdown).toBe("Олена Тест, ghost");
@@ -262,6 +346,15 @@ describe("macros", () => {
             macro("view-file", param("name", '<ri:attachment ri:filename="plan.png"/>')) +
             macro("attachments");
         expect(md(html)).toBe("[Довідник](/p/page1)\n\n[plan.png](/api/attachments/att1)\n\n- [plan.png](/api/attachments/att1)");
+    });
+
+    it("turns a Google Drive file into one link to it, also inside a link, where Confluence puts the macro", () => {
+        const url = "https://docs.google.com/spreadsheets/d/abc_DEF/edit?usp=sharing";
+        const file = (value: string): string => `<ac:macro ac:name="lref-gdrive-file">${param("url", value)}</ac:macro>`;
+        const link = `[https://docs.google.com/spreadsheets/d/abc\\_DEF/edit?usp=sharing](${url})`;
+        expect(convert(`<p>Звіт: <a href="${url}">${file(url)}</a></p>`)).toEqual({ markdown: `Звіт: ${link}`, warnings: [] });
+        expect(md(`<p>${file(`<ri:url ri:value="${url}"/>`)}</p>`)).toBe(link);
+        expect(convert(macro("lref-gdrive-file")).warnings).toEqual([{ code: "macro-unsupported", detail: "lref-gdrive-file" }]);
     });
 
     it("drops navigation silently and view-time lists with a warning", () => {

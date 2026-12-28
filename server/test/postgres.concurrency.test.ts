@@ -7,11 +7,14 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { hashPassword } from "../src/auth.js";
+import { createSession, hashPassword } from "../src/auth.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
+import { purgeExpired } from "../src/retention.js";
 import { createServices } from "../src/services.js";
+import { createSettingsStore } from "../src/settings/index.js";
 import type { Actor } from "../src/types.js";
 import { initdbArgs } from "../scripts/pg-initdb.js";
 
@@ -95,6 +98,49 @@ describe.skipIf(skip)("PostgreSQL concurrency", () => {
         const after = await svc.getPage(admin, page.id);
         expect(after.version).toBe(2);
         expect(after.contentMd).toBe("v2");
+    });
+
+    it("does not purge a page that is being restored from the trash at that moment", async () => {
+        const sp = await svc.createSpace(admin, { key: "race-trash", name: "Кошик" });
+        const page = await svc.createPage(admin, { spaceId: sp.id, title: "Повернута", contentMd: "текст" });
+        await svc.deletePage(admin, page.id);
+        await db.query("UPDATE pages SET deleted_at = now() - interval '40 days' WHERE id = $1", [page.id]);
+        const settings = await createSettingsStore(db, { dataDir: dir, env: {} });
+
+        // The row lock stops the restore halfway, and the purge starts meanwhile.
+        const { restore, purge } = await db.tx(async (t) => {
+            await t.query("SELECT id FROM pages WHERE id = $1 FOR UPDATE", [page.id]);
+            const restore = svc.undeletePage(admin, page.id);
+            await delay(200);
+            const purge = purgeExpired(db, settings);
+            await delay(200);
+            return { restore, purge };
+        });
+
+        await restore;
+        expect((await purge).pages).toBe(0);
+        expect((await svc.getPage(admin, page.id)).contentMd).toBe("текст");
+    });
+
+    it("gives no session to a sign-in whose password is changed while it is under way", async () => {
+        const user = await svc.createUser(admin, { email: "signin@pg.local", name: "Вхід", password: "password-123" });
+        const hash = async () => (await db.one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [user.id]))!.password_hash;
+        const checked = await hash();
+        const sessions = async () => (await db.query("SELECT 1 FROM sessions WHERE user_id = $1", [user.id])).length;
+
+        // The password is checked already; the new one is written but not committed when the session is asked for.
+        const { signIn } = await db.tx(async (t) => {
+            await t.query("UPDATE users SET password_hash = $2 WHERE id = $1", [user.id, await hashPassword("password-456")]);
+            await t.query("DELETE FROM sessions WHERE user_id = $1", [user.id]);
+            const signIn = createSession(db, user.id, false, checked).catch((error: unknown) => error);
+            await delay(200);
+            return { signIn };
+        });
+
+        expect(await signIn).toMatchObject({ status: 401 });
+        expect(await sessions()).toBe(0);
+        await createSession(db, user.id, false, await hash());
+        expect(await sessions()).toBe(1);
     });
 
     it("refuses to move a page under its own descendant, also when two moves race (F6)", async () => {

@@ -38,6 +38,7 @@ const ACTION_LABELS: Record<string, string> = {
     "page.update": "Змінено сторінку",
     "page.move": "Переміщено сторінку",
     "page.delete": "Видалено сторінку",
+    "page.undelete": "Відновлено сторінку з кошика",
     "page.verify": "Перевірено сторінку",
     "page.restore": "Відновлено версію сторінки",
     "space.create": "Створено простір",

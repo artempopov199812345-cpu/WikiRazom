@@ -3,7 +3,7 @@
  * tree: permissions planned (with --permissions), structure with each page's grants, files, text. Every write goes through the services layer as a workspace admin, so validation, permission checks, the upload
  * rules, antivirus and audit apply as for any other change.
  */
-import { maxUploadBytes } from "../../attachments.js";
+import { maxUploadBytes, pixelSize } from "../../attachments.js";
 import type { CommentAnchor, Services, SpaceDto } from "../../contract.js";
 import type { Db } from "../../db.js";
 import { addFavorite } from "../../discovery.js";
@@ -20,7 +20,7 @@ import { type Context, groupPrincipal, type PageContexts, type PageRestrictions,
 import type { ConfluenceDirectory } from "./directory.js";
 import { isAllUsersGroup, Principals, type UserPolicy } from "./principals.js";
 import { signedAt } from "./signatures.js";
-import { type ImportWarning, type PageRef, type StorageContext, storageToMarkdown, type UserRef } from "./storage.js";
+import { type AttachmentRef, imagesSizedByHeight, type ImportWarning, type PageRef, type PixelSize, type StorageContext, storageToMarkdown, type UserRef } from "./storage.js";
 
 /** Pages to import: whole spaces, listed page ids and the result of a CQL query, each with its ancestors. */
 export interface ImportSelection {
@@ -177,7 +177,13 @@ const NEEDS_CONTENT: ReadonlySet<Mode> = new Set(["create", "update", "conflict"
 const DRY_RUN_ID = "dry-run:";
 /** Target of a file the wiki refused: tried again only when the file changes or its page is written anyway. */
 const REFUSED = "";
-const attachmentHref = (id: string): string => `/api/attachments/${id}`;
+const ATTACHMENTS = "/api/attachments/";
+const attachmentHref = (id: string): string => `${ATTACHMENTS}${id}`;
+/** For a read whose target may be absent: undefined for "not found", any other error as it is. */
+const undefinedIfMissing = (error: unknown): undefined => {
+    if (error instanceof AppError && error.status === 404) return undefined;
+    throw error;
+};
 /** Reason reported for a file Confluence lists but cannot serve. */
 const FILE_MISSING = "Файлу немає в Confluence";
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -205,6 +211,8 @@ class ConfluenceImport {
     private readonly spaces = new Map<string, { id: string; homepageId?: string }>();
     /** Files of each page by Confluence page id: file name → address. */
     private readonly files = new Map<string, Map<string, string>>();
+    /** Pixel sizes of attached images by address; undefined for a file that does not tell its size. */
+    private readonly imageSizes = new Map<string, PixelSize | undefined>();
     /** Display names by user reference; undefined for users Confluence does not know. */
     private readonly users = new Map<string, string | undefined>();
     /** With --permissions: what pass 0 worked out, used as each page is created or kept. */
@@ -334,10 +342,7 @@ class ConfluenceImport {
     }
 
     private existingSpace(idOrKey: string): Promise<Pick<SpaceDto, "id"> | undefined> {
-        return this.services.getSpace(this.actor, idOrKey).catch((error: unknown) => {
-            if (error instanceof AppError && error.status === 404) return undefined;
-            throw error;
-        });
+        return this.services.getSpace(this.actor, idOrKey).catch(undefinedIfMissing);
     }
 
     private async createSpace(key: string, name: string, description: string): Promise<Pick<SpaceDto, "id">> {
@@ -641,14 +646,14 @@ class ConfluenceImport {
 
     private async fileInUse(id: string): Promise<boolean> {
         const linked = await this.options.db.one(
-            `SELECT 1 FROM pages WHERE deleted_at IS NULL AND position($1 IN content_md) > 0
+            `SELECT 1 FROM pages WHERE position($1 IN content_md) > 0
              UNION ALL SELECT 1 FROM proposals WHERE status = 'open' AND position($1 IN content_md) > 0 LIMIT 1`,
             [attachmentHref(id)],
         );
         return Boolean(linked);
     }
 
-    /** Old versions of replaced files, once no live page links to them: a page that was not rewritten may still do. */
+    /** Old versions of replaced files, once no page links to them: one that was not rewritten, or is in the trash, may still do. */
     private async dropReplaced(item: Item): Promise<void> {
         for (const id of item.replaced) {
             try {
@@ -718,8 +723,11 @@ class ConfluenceImport {
     }
 
     private async writePage(item: Item, page: CfPage): Promise<void> {
+        const storage = page.body?.storage?.value ?? "";
+        const context = this.context(item);
         await this.resolveUsers(page);
-        const converted = storageToMarkdown(page.body?.storage?.value ?? "", this.context(item));
+        await this.measureImages(imagesSizedByHeight(storage).map(context.attachmentHref));
+        const converted = storageToMarkdown(storage, context);
         item.report.warnings.push(...converted.warnings);
         const contentMd = this.options.sourceNote ? `${this.sourceNote(item.url)}\n\n${converted.markdown}` : converted.markdown;
         const tags = this.tags(page, item);
@@ -791,7 +799,7 @@ class ConfluenceImport {
             const previous = done.get(comment.id);
             if (previous && this.commentPages.get(previous.targetId) === item.targetId) continue;
             await this.resolveUsers(comment);
-            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", this.context(item)).markdown.trim();
+            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", { ...this.context(item), plainImages: true }).markdown.trim();
             if (!markdown) continue;
             const author = comment.history?.createdBy;
             const by = author ? await this.people!.user(author) : undefined;
@@ -863,13 +871,15 @@ class ConfluenceImport {
     private context(item: Item): StorageContext {
         const lookup = (ref: PageRef): Item | undefined => this.byTitle.get(titleKey(ref.spaceKey ?? item.space, ref.title));
         const own = this.files.get(item.page.id) ?? new Map<string, string>();
+        const attachmentHref = (ref: AttachmentRef): string | undefined => (ref.page ? this.files.get(lookup(ref.page)?.page.id ?? "") : own)?.get(ref.fileName);
         return {
             pageHref: (ref) => {
                 const target = lookup(ref)?.targetId;
                 return target ? `/p/${target}` : undefined;
             },
             sourcePageHref: (ref) => this.client.webUrl(`/display/${encodeURIComponent(ref.spaceKey ?? item.space)}/${encodeURIComponent(ref.title)}`),
-            attachmentHref: (ref) => (ref.page ? this.files.get(lookup(ref.page)?.page.id ?? "") : own)?.get(ref.fileName),
+            attachmentHref,
+            imageSize: (ref) => this.imageSizes.get(attachmentHref(ref) ?? ""),
             userName: (ref) => this.users.get(userKey(ref)),
             attachments: [...own].map(([fileName, href]) => ({ fileName, href })),
             sourceUrl: item.url,
@@ -887,6 +897,15 @@ class ConfluenceImport {
         const names = (page.metadata?.labels?.results ?? []).map((label) => label.name);
         for (const name of names.filter((n) => codePointLength(n) > MAX_TAG_CHARS)) item.report.warnings.push({ code: "label-dropped", detail: name });
         return names.filter((n) => codePointLength(n) <= MAX_TAG_CHARS);
+    }
+
+    /** Reads the pixel sizes of images by address, once per file. A file that stayed in Confluence is not measured. */
+    private async measureImages(hrefs: readonly (string | undefined)[]): Promise<void> {
+        for (const href of hrefs) {
+            if (!href?.startsWith(ATTACHMENTS) || this.imageSizes.has(href)) continue;
+            const file = await this.services.getAttachment(this.actor, href.slice(ATTACHMENTS.length)).catch(undefinedIfMissing);
+            this.imageSizes.set(href, file && pixelSize(file.data));
+        }
     }
 
     /** Names of the people the page mentions, asked from Confluence once per person for the whole run. */

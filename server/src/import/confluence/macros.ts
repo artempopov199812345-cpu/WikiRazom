@@ -116,6 +116,12 @@ const reference =
         return target ? { block: render.reference(target) } : unsupportedMacro(call, render);
     };
 
+/** A file shown from Google Drive becomes a link to it; the wiki shows Google links as cards. */
+const googleFile: MacroConverter = (call, render) => {
+    const url = paramText(call, "url") || paramReference(call, "ri:url")?.attrs["ri:value"];
+    return url ? { inline: render.link(render.text(url), url) } : unsupportedMacro(call, render);
+};
+
 const attachments: MacroConverter = (_call, render) =>
     blockOf(render.ctx.attachments.map((file) => `- ${render.link(render.text(file.fileName), file.href)}`).join("\n"));
 
@@ -148,6 +154,7 @@ export function defaultMacros(): MacroRegistry {
         .register(["view-file", "viewpdf", "viewdoc", "viewxls", "viewppt", "multimedia"], reference("ri:attachment"))
         .register("profile", reference("ri:user"))
         .register("widget", reference("ri:url"))
+        .register("lref-gdrive-file", googleFile)
         .register("attachments", attachments)
         .register(BUILT_IN, () => null)
         .register([...DYNAMIC, SIGNATURE], dropped);

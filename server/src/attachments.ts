@@ -5,6 +5,7 @@
  * streaming a file.
  */
 import { createHash } from "node:crypto";
+import { imageSize } from "image-size";
 import { settingValue } from "./settings/store.js";
 import { AppError, badRequest } from "./types.js";
 
@@ -65,6 +66,16 @@ const ALLOWED: AllowedType[] = [
 ];
 
 export const ALLOWED_MIME_TYPES: readonly string[] = ALLOWED.map((t) => t.mime);
+
+/** Size of an image in pixels, as shown (a photo may be stored turned), or undefined when its header does not tell. */
+export function pixelSize(data: Uint8Array): { width: number; height: number } | undefined {
+    try {
+        const { width, height, orientation = 1 } = imageSize(data);
+        return orientation >= 5 ? { width: height, height: width } : { width, height };
+    } catch {
+        return undefined;
+    }
+}
 
 /** Browsers render these types themselves; they are the only ones sent with Content-Disposition inline. */
 export const isInlineType = (mime: string): boolean => ALLOWED.find((t) => t.mime === mime)?.inline ?? false;

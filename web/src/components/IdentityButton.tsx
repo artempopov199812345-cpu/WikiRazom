@@ -1,14 +1,20 @@
 import { useEffect, useState } from "react";
 import { Alert, Button, Menu } from "@mantine/core";
 
-export function IdentityButton({link=false}:{link?:boolean}) {
+/** Sign-in through the identity provider: whether it is on, linked to this account, and the only way in. */
+export function useIdentityStatus() {
     const [status,setStatus]=useState({enabled:false,linked:false,required:false});
-    const [busy,setBusy]=useState(false);
-    const [failed,setFailed]=useState(false);
-    const error=new URLSearchParams(location.search).get("identity");
     useEffect(()=>{
         fetch("/api/identity/status",{cache:"no-store"}).then(r=>r.json()).then(setStatus).catch(()=>{});
     },[]);
+    return status;
+}
+
+export function IdentityButton({link=false}:{link?:boolean}) {
+    const status=useIdentityStatus();
+    const [busy,setBusy]=useState(false);
+    const [failed,setFailed]=useState(false);
+    const error=new URLSearchParams(location.search).get("identity");
     if(!status.enabled) return null;
     const start=async()=>{
         setBusy(true);

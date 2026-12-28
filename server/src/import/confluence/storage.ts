@@ -6,6 +6,7 @@
  * carried over is never dropped silently: it becomes a warning, and an unknown macro also leaves a visible note.
  */
 import { checklistBlock, codeFence, tableBlock } from "../../content/blocks.js";
+import { type ImageTag, imageTag } from "../../content/images.js";
 import type { ImportLabels } from "./labels.js";
 import { defaultMacros, macroCall, type MacroOutput, type MacroRegistry } from "./macros.js";
 import { childElements, firstChild, isElement, parseStorage, textOf, type XmlElement, type XmlNode } from "./xml.js";
@@ -27,12 +28,21 @@ export interface UserRef {
     accountId?: string;
 }
 
+export interface PixelSize {
+    width: number;
+    height: number;
+}
+
 export interface StorageContext {
     /** WikiRazom address of an imported page (/p/<id>), or undefined when the page is not part of the import. */
     pageHref(ref: PageRef): string | undefined;
     /** Address of a page in Confluence, for links to pages that are not imported. */
     sourcePageHref(ref: PageRef): string | undefined;
     attachmentHref(ref: AttachmentRef): string | undefined;
+    /** Pixel size of an attached image, for one that was given a height and no width (imagesSizedByHeight). */
+    imageSize?(ref: AttachmentRef): PixelSize | undefined;
+    /** Images without a width, for a text that is shown without HTML (a comment). */
+    plainImages?: boolean;
     userName(ref: UserRef): string | undefined;
     /** Attachments of the page being converted, for the "attachments" macro. */
     attachments: readonly { fileName: string; href: string }[];
@@ -69,7 +79,10 @@ export interface ConvertedPage {
     warnings: ImportWarning[];
 }
 
-/** What a macro converter can use: rendering of nested content, references, escaping and the warning sink. */
+/**
+ * What a macro converter can use: rendering of nested content, references, escaping and the warning sink. Images in the
+ * rendered content are marks (see MARK) until the page is complete.
+ */
 export interface StorageRenderer {
     readonly ctx: StorageContext;
     blocks(nodes: readonly XmlNode[]): string;
@@ -84,8 +97,27 @@ export interface StorageRenderer {
 
 export function storageToMarkdown(storage: string, ctx: StorageContext): ConvertedPage {
     const renderer = new Renderer(ctx);
-    const markdown = renderer.blocks(parseStorage(storage));
+    const markdown = renderer.withImages(renderer.blocks(parseStorage(storage)));
     return { markdown, warnings: renderer.warnings };
+}
+
+/**
+ * Attached images whose size in Confluence is a height alone, as its editor often stores it. The wiki keeps a width, so
+ * converting them needs the pixel size of the file.
+ */
+export function imagesSizedByHeight(storage: string): AttachmentRef[] {
+    if (!storage.includes("ac:height")) return [];
+    const found: AttachmentRef[] = [];
+    const visit = (nodes: readonly XmlNode[]): void => {
+        for (const node of nodes) {
+            if (!isElement(node)) continue;
+            const file = node.name === "ac:image" ? firstChild(node, "ri:attachment") : undefined;
+            if (file && !pixels(node.attrs["ac:width"]) && pixels(node.attrs["ac:height"])) found.push(attachmentRef(file));
+            visit(node.children);
+        }
+    };
+    visit(parseStorage(storage));
+    return found;
 }
 
 const MACROS = new Set(["ac:structured-macro", "ac:macro"]);
@@ -104,13 +136,16 @@ const EMOTICONS: Readonly<Record<string, string>> = {
 const HARD_BREAK = "\\\n";
 
 /**
- * An image as this converter writes it. The editor keeps an image only as a block of its own, so images are lifted out
- * of the paragraphs, links, headings, table cells and quotes they sit in.
+ * The editor keeps an image only as a block of its own, so images are lifted out of the paragraphs, links, headings, table
+ * cells and quotes they sit in. Until then an image is its number between two marks. XML does not allow this character,
+ * so no text of a page, a code sample included, is taken for an image.
  */
-const IMAGE = String.raw`!\[(?:\\.|[^\]\\])*\]\([^\s)]*\)`;
+const MARK = "\u0001";
+const IMAGE = `${MARK}\\d+${MARK}`;
 const IMAGES = new RegExp(IMAGE, "g");
 const IMAGE_PARTS = new RegExp(`(${IMAGE})`);
 const ONE_IMAGE = new RegExp(`^${IMAGE}$`);
+const ONE_LINK = /^\[(?:\\.|[^\]\\])*\]\([^\s)]*\)$/;
 const MAX_COLSPAN = 1000;
 
 /** Blocks of an element, or running text that joins the paragraph around it; undefined for plain inline elements. */
@@ -118,6 +153,7 @@ type Rendered = { blocks: string[] } | { inline: string } | undefined;
 
 class Renderer implements StorageRenderer {
     readonly warnings: ImportWarning[] = [];
+    private readonly images: ImageTag[] = [];
     private readonly macros: MacroRegistry;
 
     constructor(readonly ctx: StorageContext) {
@@ -136,8 +172,25 @@ class Renderer implements StorageRenderer {
     link(label: string, href: string): string {
         // A linked image becomes a link with the image's text, and the image follows it.
         const images = label.match(IMAGES) ?? [];
-        const text = label.replace(IMAGES, (image) => image.slice(2, image.lastIndexOf("]("))).trim() || (images.length ? this.text(href) : label);
-        return `[${text}](${href.replace(/[ ()]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`)})${images.join("")}`;
+        const text = label.replace(IMAGES, (mark) => this.text(this.imageAt(mark).alt)).trim() || (images.length ? this.text(href) : label);
+        return `[${text}](${linkTarget(href)})${images.join("")}`;
+    }
+
+    private image(alt: string, href: string, width?: number): string {
+        this.images.push({ alt: collapse(alt), url: linkTarget(href), width });
+        return `${MARK}${this.images.length - 1}${MARK}`;
+    }
+
+    private imageAt(mark: string): ImageTag {
+        return this.images[Number(mark.slice(MARK.length, -MARK.length))];
+    }
+
+    /** The complete text with its images, each at a width when it was given one. */
+    withImages(markdown: string): string {
+        return markdown.replace(IMAGES, (mark) => {
+            const image = this.imageAt(mark);
+            return image.width && !this.ctx.plainImages ? imageTag(image) : `!${this.link(this.text(image.alt), image.url)}`;
+        });
     }
 
     blocks(nodes: readonly XmlNode[]): string {
@@ -196,10 +249,11 @@ class Renderer implements StorageRenderer {
             case "a": {
                 const href = node.attrs.href;
                 const label = inner().trim();
-                return href ? this.link(label || this.text(href), href) : label;
+                // A macro inside may be a link already, and Markdown has no link in a link.
+                return href && !ONE_LINK.test(label) ? this.link(label || this.text(href), href) : label;
             }
             case "img":
-                return node.attrs.src ? `!${this.link(this.text(node.attrs.alt ?? ""), node.attrs.src)}` : "";
+                return node.attrs.src ? this.image(node.attrs.alt ?? "", node.attrs.src, pixels(node.attrs.width)) : "";
             case "time":
                 return this.text(node.attrs.datetime ?? textOf(node));
             case "ac:link":
@@ -245,7 +299,7 @@ class Renderer implements StorageRenderer {
             case "table":
                 return { blocks: this.table(el) };
             case "ac:task-list":
-                return { blocks: [this.tasks(el)] };
+                return { blocks: this.tasks(el) };
             case "ac:adf-extension": {
                 // Newer Cloud content: the fallback is the storage rendering of a node the old format cannot express.
                 const fallback = firstChild(el, "ac:adf-fallback");
@@ -302,15 +356,21 @@ class Renderer implements StorageRenderer {
     }
 
     private acImage(el: XmlElement): string {
-        const alt = this.text(el.attrs["ac:alt"] ?? el.attrs["ac:title"] ?? "");
+        const alt = el.attrs["ac:alt"] ?? el.attrs["ac:title"] ?? "";
+        const width = pixels(el.attrs["ac:width"]);
         const target = firstChild(el, "ri:attachment", "ri:url");
         if (!target) return "";
-        if (target.name === "ri:url") return target.attrs["ri:value"] ? `!${this.link(alt, target.attrs["ri:value"])}` : "";
+        if (target.name === "ri:url") return target.attrs["ri:value"] ? this.image(alt, target.attrs["ri:value"], width) : "";
         const file = attachmentRef(target);
         const href = this.ctx.attachmentHref(file);
-        if (href) return `!${this.link(alt || this.text(file.fileName), href)}`;
+        if (href) return this.image(alt || file.fileName, href, width ?? this.widthAtHeight(file, pixels(el.attrs["ac:height"])));
         this.warn("attachment-missing", file.fileName);
         return "";
+    }
+
+    private widthAtHeight(file: AttachmentRef, height: number | undefined): number | undefined {
+        const size = height ? this.ctx.imageSize?.(file) : undefined;
+        return height && size ? Math.max(1, Math.round((height * size.width) / size.height)) : undefined;
     }
 
     private list(el: XmlElement, ordered: boolean): string {
@@ -350,10 +410,11 @@ class Renderer implements StorageRenderer {
                 const rowspan = Math.min(rows.length - rowIndex, Math.max(1, Number(cell.attrs.rowspan) || 1));
                 const blocks = this.blockList(cell.children);
                 const texts = blocks.filter((block) => !isImage(block));
-                images.push(...blocks.filter(isImage));
+                const content = oneLine(blocks.join(" "));
+                images.push(...(content.match(IMAGES) ?? []));
                 // A pipe table holds one line per cell: merged cells and block content lose their shape.
                 if (colspan > 1 || rowspan > 1 || texts.length > 1 || texts.some((block) => !isParagraph(block))) flattened = true;
-                const text = oneLine(blocks.map((block) => (isImage(block) ? block.slice(1) : block)).join(" "));
+                const text = content.replace(IMAGES, (mark) => this.link(this.text(this.imageAt(mark).alt), this.imageAt(mark).url));
                 for (let r = 0; r < rowspan; r++) {
                     grid[rowIndex + r] ??= [];
                     for (let c = 0; c < colspan; c++) grid[rowIndex + r][column + c] = r === 0 && c === 0 ? text : "";
@@ -377,22 +438,26 @@ class Renderer implements StorageRenderer {
         return [text.replace(IMAGES, "").replace(/ {2,}/g, " ").trim(), images];
     }
 
-    private tasks(el: XmlElement): string {
+    /** A checklist, then the images of its items: an item is one line of text. */
+    private tasks(el: XmlElement): string[] {
         const items: { text: string; checked: boolean }[] = [];
+        const images: string[] = [];
         const collect = (list: XmlElement): void => {
             for (const task of childElements(list).filter((child) => child.name === "ac:task")) {
                 const body = firstChild(task, "ac:task-body");
                 const nested = body ? childElements(body).filter((child) => child.name === "ac:task-list") : [];
                 const own = body ? body.children.filter((node) => !nested.includes(node as XmlElement)) : [];
                 const status = firstChild(task, "ac:task-status");
-                items.push({ text: oneLine(fold(this.inline(own))), checked: status !== undefined && textOf(status).trim() === "complete" });
+                const [text, pictures] = this.withoutImages(oneLine(fold(this.inline(own))));
+                images.push(...pictures);
+                items.push({ text, checked: status !== undefined && textOf(status).trim() === "complete" });
                 // A checklist has one level: nested tasks follow their parent.
                 nested.forEach(collect);
             }
         };
         collect(el);
         const filled = items.filter((item) => item.text);
-        return filled.length ? checklistBlock(filled) : "";
+        return [...(filled.length ? [checklistBlock(filled)] : []), ...images];
     }
 }
 
@@ -418,6 +483,15 @@ function attachmentRef(el: XmlElement): AttachmentRef {
     const holder = firstChild(el, "ri:page", "ri:blog-post");
     return { fileName: el.attrs["ri:filename"] ?? "", ...(holder ? { page: pageRef(holder) } : {}) };
 }
+
+/** A size attribute in whole pixels ("300" or "300px"); a percentage has no counterpart. */
+function pixels(value: string | undefined): number | undefined {
+    const match = /^(\d+)(?:\.\d+)?(?:px)?$/.exec(value?.trim() ?? "");
+    return match ? Number(match[1]) || undefined : undefined;
+}
+
+/** An address inside Markdown: a space or a parenthesis would end it. */
+const linkTarget = (href: string): string => href.replace(/[ ()]/g, (ch) => `%${ch.charCodeAt(0).toString(16).toUpperCase()}`);
 
 const collapse = (text: string): string => text.replace(/[\s\u00a0]+/g, " ");
 

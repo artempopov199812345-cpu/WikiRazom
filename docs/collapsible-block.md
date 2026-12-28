@@ -35,7 +35,7 @@ The editor holds a collapsible block as BlockNote's stock `toggleListItem`. Bloc
 Markdown, but writes a toggle as a bullet with an indented body, which the next load reads as a list. So documents are
 written through `writeMarkdown` (`server/src/content/collapsible.ts`): it writes each toggle itself, its body
 recursively, and hands every run of other blocks to BlockNote. A document without toggles is serialized in one call, as
-before. The module is pure and without imports, so the editor (`web/src/editor/markdown.ts`) and the server's
+before. The module is pure, so the editor (`web/src/editor/markdown.ts`) and the server's
 canonical normalization (`server/src/markdown.ts`, also in the worker threads) run the same code, and opening and
 saving a page changes nothing.
 

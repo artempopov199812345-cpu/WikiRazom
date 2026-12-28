@@ -22,6 +22,7 @@ import type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TrashItemDto,
     TreeNode,
     UserDto,
 } from "../../server/src/contract.js";
@@ -48,6 +49,7 @@ export type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TrashItemDto,
     TreeNode,
     UserDto,
     Level,
@@ -321,6 +323,7 @@ export const api = {
     setupStatus: () => get<{ available: boolean }>("/auth/setup"),
     setup: (email: string, name: string, password: string, options?: {workspaceName:string;spaceName:string;language:"uk"|"en";colorScheme:"auto"|"light"|"dark";density:"compact"|"comfortable";attachmentsEnabled:boolean;commentsEnabled:boolean}) => post<{ spaceKey: string }>("/auth/setup", { email, name, password, options }),
     login: (email: string, password: string) => post<Me>("/auth/login", { email, password }),
+    changePassword: (currentPassword: string, newPassword: string) => post<void>("/auth/password", { currentPassword, newPassword }),
     logoutAll: () => post<void>("/auth/logout-all"),
     logout: () => post<void>("/auth/logout"),
     me: () => get<Me>("/auth/me"),
@@ -350,6 +353,8 @@ export const api = {
     movePage: (id: string, parentId: string | null, position?: number) =>
         post<PageDto>(`/pages/${encodeURIComponent(id)}/move`, { parentId, position }),
     deletePage: (id: string) => del(`/pages/${encodeURIComponent(id)}`),
+    listTrash: (spaceId: string) => get<TrashItemDto[]>(`/spaces/${encodeURIComponent(spaceId)}/trash`),
+    undeletePage: (id: string) => post<PageDto>(`/pages/${encodeURIComponent(id)}/undelete`),
     /** The version the reviewer is looking at; the server refuses (409) when the page has moved on since. */
     verifyPage: (id: string, baseVersion: number) => post<PageDto>(`/pages/${encodeURIComponent(id)}/verify`, { baseVersion }),
     listStale: (params?: { spaceId?: string; limit?: number }) => get<PageSummaryDto[]>(`/stale${query(params)}`),
