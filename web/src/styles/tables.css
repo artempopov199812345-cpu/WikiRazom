@@ -18,6 +18,9 @@
     position: sticky;
     top: var(--readmode-head-top, 0px);
     z-index: 2;
+}
+
+.page-body .editor-root.is-reading .bn-block-content[data-readmode-long] tr[data-readmode-head] > th:not([data-background-color]) {
     background: var(--app-surface-sunken);
 }
 

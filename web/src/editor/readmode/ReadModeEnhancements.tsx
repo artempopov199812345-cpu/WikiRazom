@@ -143,7 +143,7 @@ export function ReadModeEnhancements({ rootRef, enabled, pageTitle }: ReadModeEn
                                     entry.rowCount - entry.headerCount >= TABLE_EXPAND_MIN_ROWS
                                         ? () =>
                                               setExpanded({
-                                                  source: { matrix: tableMatrix(entry.table), headerCount: entry.headerCount },
+                                                  source: { matrix: tableMatrix(entry.table, { repeatMerged: true }), headerCount: entry.headerCount },
                                                   number,
                                                   exportName: exportFileName(pageTitle, number).replace(/\.csv$/, ""),
                                               })

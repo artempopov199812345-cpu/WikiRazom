@@ -1,4 +1,4 @@
-/** The little HTML that stored Markdown holds (collapsible blocks, images with a width): escaping and reading back. */
+/** The little HTML that stored Markdown holds (collapsible blocks, images with a width, coloured text, merged table cells): escaping and reading back. */
 
 export const oneLine = (text: string): string => text.replace(/\s*[\r\n]+\s*/g, " ");
 

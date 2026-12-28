@@ -6,7 +6,10 @@
  * carried over is never dropped silently: it becomes a warning, and an unknown macro also leaves a visible note.
  */
 import { checklistBlock, codeFence, tableBlock } from "../../content/blocks.js";
+import { backgroundColor, COLOR_END, type Colors, colorTag, cssColors, hasColor, type PaletteColor } from "../../content/colors.js";
 import { type ImageTag, imageTag } from "../../content/images.js";
+import { tableHtml } from "../../content/tables.js";
+import { cellContent } from "./cells.js";
 import type { ImportLabels } from "./labels.js";
 import { defaultMacros, macroCall, type MacroOutput, type MacroRegistry } from "./macros.js";
 import { childElements, firstChild, isElement, parseStorage, textOf, type XmlElement, type XmlNode } from "./xml.js";
@@ -41,8 +44,8 @@ export interface StorageContext {
     attachmentHref(ref: AttachmentRef): string | undefined;
     /** Pixel size of an attached image, for one that was given a height and no width (imagesSizedByHeight). */
     imageSize?(ref: AttachmentRef): PixelSize | undefined;
-    /** Images without a width, for a text that is shown without HTML (a comment). */
-    plainImages?: boolean;
+    /** Markdown alone, for a text that is shown without HTML (a comment): no colours, image widths or merged cells. */
+    withoutHtml?: boolean;
     userName(ref: UserRef): string | undefined;
     /** Attachments of the page being converted, for the "attachments" macro. */
     attachments: readonly { fileName: string; href: string }[];
@@ -85,11 +88,15 @@ export interface ConvertedPage {
  */
 export interface StorageRenderer {
     readonly ctx: StorageContext;
+    /** True inside a table cell, which holds lines of text and no blocks. */
+    readonly inCell: boolean;
     blocks(nodes: readonly XmlNode[]): string;
     inline(nodes: readonly XmlNode[]): string;
     /** Plain text escaped for running Markdown text. */
     text(value: string): string;
     link(label: string, href: string): string;
+    /** Markdown in a colour of the wiki's palette. */
+    colored(markdown: string, colors: Colors): string;
     /** A ri:page, ri:blog-post, ri:attachment, ri:user or ri:url reference as Markdown, with `label` as the text if given. */
     reference(ref: XmlElement, label?: string): string;
     warn(code: WarningCode, detail?: string): void;
@@ -153,6 +160,7 @@ type Rendered = { blocks: string[] } | { inline: string } | undefined;
 
 class Renderer implements StorageRenderer {
     readonly warnings: ImportWarning[] = [];
+    inCell = false;
     private readonly images: ImageTag[] = [];
     private readonly macros: MacroRegistry;
 
@@ -176,6 +184,10 @@ class Renderer implements StorageRenderer {
         return `[${text}](${linkTarget(href)})${images.join("")}`;
     }
 
+    colored(markdown: string, colors: Colors): string {
+        return hasColor(colors) && !this.ctx.withoutHtml ? wrap(colorTag(colors), markdown, COLOR_END) : markdown;
+    }
+
     private image(alt: string, href: string, width?: number): string {
         this.images.push({ alt: collapse(alt), url: linkTarget(href), width });
         return `${MARK}${this.images.length - 1}${MARK}`;
@@ -189,7 +201,7 @@ class Renderer implements StorageRenderer {
     withImages(markdown: string): string {
         return markdown.replace(IMAGES, (mark) => {
             const image = this.imageAt(mark);
-            return image.width && !this.ctx.plainImages ? imageTag(image) : `!${this.link(this.text(image.alt), image.url)}`;
+            return image.width && !this.ctx.withoutHtml ? imageTag(image) : `!${this.link(this.text(image.alt), image.url)}`;
         });
     }
 
@@ -229,6 +241,10 @@ class Renderer implements StorageRenderer {
         if (!isElement(node)) return this.text(node);
         const rendered = this.element(node);
         if (rendered !== undefined) return "inline" in rendered ? rendered.inline : ` ${oneLine(rendered.blocks.join(" "))} `;
+        return this.colored(this.inlineElement(node), cssColors(node.attrs.style));
+    }
+
+    private inlineElement(node: XmlElement): string {
         const inner = (): string => this.inline(node.children);
         switch (node.name) {
             case "br":
@@ -394,40 +410,62 @@ class Renderer implements StorageRenderer {
             .join("\n");
     }
 
-    /** A table, then the images of its cells, which keep a link to each in its place. */
+    /**
+     * A table, then the images of its cells, which keep a link to each in its place. Merged and filled cells need the HTML
+     * form of a table; a cell of a pipe table is one line of text.
+     */
     private table(el: XmlElement): string[] {
-        const grid: string[][] = [];
         const images: string[] = [];
-        let flattened = false;
         const rows = rowsOf(el);
-        rows.forEach((row, rowIndex) => {
-            grid[rowIndex] ??= [];
+        const nested = this.inCell;
+        this.inCell = true;
+        // Each position of the grid holds the cell that starts there, or null under a merged one.
+        const grid: (SourceCell | null)[][] = rows.map(() => []);
+        const cells = rows.map((row, r) => {
             let column = 0;
-            for (const cell of childElements(row).filter((child) => child.name === "td" || child.name === "th")) {
-                while (grid[rowIndex][column] !== undefined) column++;
-                // Spans are clipped as browsers do: rows to the end of the table, columns to the HTML limit.
-                const colspan = Math.min(MAX_COLSPAN, Math.max(1, Number(cell.attrs.colspan) || 1));
-                const rowspan = Math.min(rows.length - rowIndex, Math.max(1, Number(cell.attrs.rowspan) || 1));
-                const blocks = this.blockList(cell.children);
-                const texts = blocks.filter((block) => !isImage(block));
-                const content = oneLine(blocks.join(" "));
-                images.push(...(content.match(IMAGES) ?? []));
-                // A pipe table holds one line per cell: merged cells and block content lose their shape.
-                if (colspan > 1 || rowspan > 1 || texts.length > 1 || texts.some((block) => !isParagraph(block))) flattened = true;
-                const text = content.replace(IMAGES, (mark) => this.link(this.text(this.imageAt(mark).alt), this.imageAt(mark).url));
-                for (let r = 0; r < rowspan; r++) {
-                    grid[rowIndex + r] ??= [];
-                    for (let c = 0; c < colspan; c++) grid[rowIndex + r][column + c] = r === 0 && c === 0 ? text : "";
-                }
-                column += colspan;
-            }
+            return childElements(row)
+                .filter((child) => child.name === "td" || child.name === "th")
+                .map((el): SourceCell => {
+                    while (grid[r][column] !== undefined) column++;
+                    // Spans are clipped as browsers do: rows to the end of the table, columns to the HTML limit.
+                    const colspan = Math.min(MAX_COLSPAN, Math.max(1, Number(el.attrs.colspan) || 1));
+                    const rowspan = Math.min(rows.length - r, Math.max(1, Number(el.attrs.rowspan) || 1));
+                    const blocks = this.blockList(el.children);
+                    const texts = blocks.filter((block) => !isImage(block));
+                    images.push(...(blocks.join("").match(IMAGES) ?? []));
+                    const cell: SourceCell = {
+                        colspan,
+                        rowspan,
+                        header: el.name === "th",
+                        background: fillOf(el),
+                        blocks: blocks.map((block) => block.replace(IMAGES, (mark) => this.link(this.text(this.imageAt(mark).alt), this.imageAt(mark).url))),
+                        paragraphs: texts.length,
+                        text: texts.every(isParagraph),
+                    };
+                    for (let dr = 0; dr < rowspan; dr++) for (let dc = 0; dc < colspan; dc++) grid[r + dr][column + dc] = dr === 0 && dc === 0 ? cell : null;
+                    column += colspan;
+                    return cell;
+                });
         });
+        this.inCell = nested;
         const width = Math.max(0, ...grid.map((row) => row.length));
         if (width === 0) return images;
-        if (flattened) this.warn("table-flattened");
+        const all = cells.flat();
+        const merged = all.some((cell) => cell.colspan > 1 || cell.rowspan > 1);
+        const asHtml = !this.ctx.withoutHtml && !nested && (merged || all.some((cell) => cell.background));
+        // A cell of the wiki holds text: lists and other blocks lose their shape, and in a pipe table so do merged cells and paragraphs.
+        if (all.some((cell) => !cell.text) || (!asHtml && (merged || all.some((cell) => cell.paragraphs > 1)))) this.warn("table-flattened");
         if (images.length) this.warn("image-moved");
+        const positions = Array.from({ length: width }, (_, column) => column);
+        if (asHtml) {
+            const rowsHtml = cells.map((row, r) => [
+                ...row.map(({ blocks, ...cell }) => ({ ...cell, content: cellContent(blocks) })),
+                ...positions.filter((column) => grid[r][column] === undefined).map(() => ({ content: "" })),
+            ]);
+            return [tableHtml(rowsHtml), ...images];
+        }
         // A pipe table needs a header row: the first row is it, whether or not Confluence marked it with th.
-        const [headers, ...body] = grid.map((row) => Array.from({ length: width }, (_, i) => row[i] ?? ""));
+        const [headers, ...body] = grid.map((row) => positions.map((column) => oneLine(row[column]?.blocks.join(" ") ?? "")));
         return [tableBlock(headers, body), ...images];
     }
 
@@ -459,6 +497,25 @@ class Renderer implements StorageRenderer {
         const filled = items.filter((item) => item.text);
         return [...(filled.length ? [checklistBlock(filled)] : []), ...images];
     }
+}
+
+interface SourceCell {
+    colspan: number;
+    rowspan: number;
+    header: boolean;
+    background?: PaletteColor;
+    /** Markdown blocks of the cell, a link in the place of each image. */
+    blocks: string[];
+    /** Number of its blocks without the images. */
+    paragraphs: number;
+    /** True when those blocks are all paragraphs. */
+    text: boolean;
+}
+
+/** Fill of a table cell. Grey on a header cell is how Confluence draws every header, not a colour someone chose. */
+function fillOf(cell: XmlElement): PaletteColor | undefined {
+    const fill = backgroundColor(cell.attrs["data-highlight-colour"]) ?? cssColors(cell.attrs.style).background;
+    return cell.name === "th" && fill === "gray" ? undefined : fill;
 }
 
 const fromMacro = (output: MacroOutput): Rendered =>
@@ -516,22 +573,22 @@ const isList = (block: string): boolean => /^(?:[-*+]|\d+\.) /.test(block);
 
 const isImage = (block: string): boolean => ONE_IMAGE.test(block);
 
-const isParagraph = (block: string): boolean => !/^(?:#{1,6} |[-*+] |\d+\. |>|\||`{3,}|---$)/.test(block);
+const isParagraph = (block: string): boolean => !/^(?:#{1,6} |[-*+] |\d+\. |>|\||`{3,}|---$|<(?:table|details)>)|\n\n/.test(block);
 
 /**
- * Emphasis around the trimmed text: Markdown needs the markers next to the text, spaces and hard breaks outside. Images
+ * Emphasis or a colour around the trimmed text: Markdown needs the markers next to the text, spaces and hard breaks outside. Images
  * stay outside the markers, so lifting them out leaves the emphasis whole.
  */
-function wrap(marker: string, content: string): string {
+function wrap(marker: string, content: string, end = marker): string {
     return content
         .split(IMAGE_PARTS)
-        .map((part) => (isImage(part) ? part : emphasis(marker, part)))
+        .map((part) => (isImage(part) ? part : emphasis(marker, part, end)))
         .join("");
 }
 
-function emphasis(marker: string, content: string): string {
+function emphasis(marker: string, content: string, end: string): string {
     const match = /^((?:\s|\\\n)*)([\s\S]*?)((?:\s|\\\n)*)$/.exec(content);
-    return match?.[2] ? `${match[1]}${marker}${match[2]}${marker}${match[3]}` : content;
+    return match?.[2] ? `${match[1]}${marker}${match[2]}${end}${match[3]}` : content;
 }
 
 function inlineCode(text: string): string {

@@ -11,7 +11,7 @@ import {
     TABLE_SEARCH_MIN_ROWS,
     TABLE_STICKY_MIN_ROWS,
 } from "../../web/src/components/table/readTableModel.js";
-import { orderedRows, type SortState } from "../../web/src/editor/readmode/tables.js";
+import { orderedRows, type SortState, tableMatrix } from "../../web/src/editor/readmode/tables.js";
 
 describe("parseNumberText: numbers as spreadsheets write them", () => {
     it.each([
@@ -217,5 +217,24 @@ describe("expanded and sticky thresholds", () => {
         expect(TABLE_EXPAND_MIN_ROWS).toBe(5);
         expect(TABLE_SEARCH_MIN_ROWS).toBe(8);
         expect(TABLE_STICKY_MIN_ROWS).toBe(12);
+    });
+});
+
+describe("tableMatrix: the text of a table for copying", () => {
+    it("keeps every text in its column beside merged cells, whose text comes once", () => {
+        const host = document.createElement("div");
+        host.innerHTML =
+            '<table><tr><th colspan="2">План</th><th>Стан</th></tr><tr><td rowspan="2">Травень</td><td>1</td><td>так</td></tr><tr><td>2</td><td>ні</td></tr><tr><td rowspan="9">x</td></tr></table>';
+        expect(tableMatrix(host.querySelector("table")!)).toEqual([
+            ["План", "", "Стан"],
+            ["Травень", "1", "так"],
+            ["", "2", "ні"],
+            ["x"],
+        ]);
+        expect(tableMatrix(host.querySelector("table")!, { repeatMerged: true }).slice(0, 3)).toEqual([
+            ["План", "План", "Стан"],
+            ["Травень", "1", "так"],
+            ["Травень", "2", "ні"],
+        ]);
     });
 });

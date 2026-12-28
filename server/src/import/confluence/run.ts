@@ -799,7 +799,7 @@ class ConfluenceImport {
             const previous = done.get(comment.id);
             if (previous && this.commentPages.get(previous.targetId) === item.targetId) continue;
             await this.resolveUsers(comment);
-            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", { ...this.context(item), plainImages: true }).markdown.trim();
+            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", { ...this.context(item), withoutHtml: true }).markdown.trim();
             if (!markdown) continue;
             const author = comment.history?.createdBy;
             const by = author ? await this.people!.user(author) : undefined;

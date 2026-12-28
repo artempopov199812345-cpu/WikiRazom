@@ -8,8 +8,8 @@
  * BlockNote reads the width of this form but does not write one, so the editor and the server's normalizer serialize
  * through withImageWidths. An image without a width stays ![alt](address). Pure: the browser bundle uses it as well.
  */
-import type { MarkdownBlock } from "./collapsible.js";
 import { escapeAttribute, escapeText, oneLine, unescapeHtml } from "./html.js";
+import type { MarkdownBlock } from "./model.js";
 
 export interface ImageTag {
     url: string;

@@ -36,6 +36,18 @@ describe("text and structure", () => {
         );
     });
 
+    it("keeps the colour of text by the wiki's palette, outside emphasis and images, and drops near-black shades", async () => {
+        const red = '<span style="color: rgb(255,0,0);">';
+        expect(md(`<p>Це ${red} <strong>дуже</strong> важливо </span>і <span style="color: rgb(23,43,77);">звичайно</span>.</p>`)).toBe('Це <span style="color: red">**дуже** важливо</span> і звичайно.');
+        expect(md(`<h2>${red}Розділ</span></h2>`)).toBe('### <span style="color: red">Розділ</span>');
+        expect(md(`<p>${red}а<ac:image><ri:attachment ri:filename="plan.png"/></ac:image>б</span></p>`)).toBe(
+            '<span style="color: red">а</span>\n\n![plan.png](/api/attachments/att1)\n\n<span style="color: red">б</span>',
+        );
+        expect(md(`<p>${red}текст</span></p>`, { withoutHtml: true })).toBe("текст");
+        const nested = md(`<p>${red}а <span style="background-color: #ffff00">б <span style="color: rgb(0,0,255)">в</span></span></span></p>`);
+        expect(await normalizeMarkdown(nested)).toBe('<span style="color: red">а </span><span style="color: red; background-color: yellow">б </span><span style="color: blue; background-color: yellow">в</span>');
+    });
+
     it("escapes characters that would become Markdown syntax", () => {
         expect(md("<p>a*b_c [x] &lt;tag&gt; ~ `q` \\</p>")).toBe("a\\*b\\_c \\[x\\] \\<tag\\> \\~ \\`q\\` \\\\");
     });
@@ -105,12 +117,86 @@ describe("tables and tasks", () => {
         expect(result.warnings).toEqual([]);
     });
 
-    it("flattens merged cells and block content, with a warning", () => {
+    it("keeps merged cells in an HTML table, and warns when a cell loses the shape of a list", async () => {
         const html =
-            '<table><tr><td rowspan="2">злите</td><td>1</td></tr><tr><td>2</td></tr><tr><td colspan="2"><ul><li>x</li><li>y</li></ul></td></tr></table>';
+            '<table><tr><td rowspan="2">Група</td><td>1</td></tr><tr><td>2</td></tr><tr><td colspan="2"><ul><li>x</li><li>y</li></ul></td></tr></table>';
         const result = convert(html);
-        expect(result.markdown).toBe("| злите | 1 |\n| --- | --- |\n|  | 2 |\n| - x - y |  |");
+        expect(result.markdown).toBe(
+            '<table>\n<tr><td rowspan="2">Група</td><td>1</td></tr>\n<tr><td>2</td></tr>\n<tr><td colspan="2">- x<br>- y</td></tr>\n</table>',
+        );
         expect(result.warnings).toEqual([{ code: "table-flattened" }]);
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("keeps the fill of cells; grey header cells are the look of Confluence, not a fill", async () => {
+        const result = convert(
+            '<table><tr><th class="highlight-grey" data-highlight-colour="grey">А</th><th data-highlight-colour="blue">Б</th></tr>' +
+                '<tr><td data-highlight-colour="grey">1</td><td style="background-color: rgb(255,255,0);">2</td></tr></table>',
+        );
+        expect(result).toEqual({
+            markdown:
+                '<table>\n<tr><th>А</th><th style="background-color: blue">Б</th></tr>\n<tr><td style="background-color: gray">1</td><td style="background-color: yellow">2</td></tr>\n</table>',
+            warnings: [],
+        });
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("keeps lines, markup, links and code of the cells in an HTML table, and pads a short row", async () => {
+        const result = convert(
+            '<table><tr><th colspan="2">Крок</th></tr>' +
+                '<tr><td><p>Перший &amp; <strong>другий</strong></p><p>a*b &lt;tag&gt;<br/><a href="https://example.test/?a=1&amp;b=2">лінк</a></p></td><td><span style="color: rgb(255,0,0);">червоне</span> <code>x|y</code></td></tr>' +
+                "<tr><td><pre>if (a &lt; b)\n  c();</pre></td></tr></table>",
+        );
+        expect(result.markdown).toBe(
+            [
+                "<table>",
+                '<tr><th colspan="2">Крок</th></tr>',
+                '<tr><td>Перший & <strong>другий</strong><br>a*b &lt;tag><br><a href="https://example.test/?a=1&amp;b=2">лінк</a></td><td><span style="color: red">червоне</span> <code>x|y</code></td></tr>',
+                "<tr><td><code>if (a &lt; b)</code><br><code>c();</code></td><td></td></tr>",
+                "</table>",
+            ].join("\n"),
+        );
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("reads the cells of an HTML table as the source has them: styles inside words, addresses, quotes", () => {
+        const cell = (inner: string): string => /<td>(.*)<\/td><td colspan/.exec(convert(`<table><tr><td>${inner}</td><td colspan="2">x</td></tr></table>`).markdown)![1];
+        expect(cell("<p><strong>Увага:</strong>текст, сло<em>во</em>м, <s>ні</s>так</p>")).toBe("<strong>Увага:</strong>текст, сло<em>во</em>м, <s>ні</s>так");
+        expect(cell('<p>сло<strong><span style="color: rgb(255,0,0)">во</span></strong></p>')).toBe('сло<span style="color: red"><strong>во</strong></span>');
+        expect(cell("<p><strong>раз<br/>два</strong></p>")).toBe("<strong>раз</strong><br><strong>два</strong>");
+        expect(cell("<p>https://host.test/foo_bar, first_last@corp.test, a*b ~~c</p>")).toBe("https://host.test/foo_bar, first_last@corp.test, a*b ~~c");
+        expect(cell('<p><a href="https://host.test/foo_bar">https://host.test/foo_bar</a></p>')).toBe('<a href="https://host.test/foo_bar">https://host.test/foo_bar</a>');
+        expect(cell(`<p>C:\\</p>${macro("info", body("<p>примітка</p>"))}<h3>Крок</h3>`)).toBe("C:\\<br>примітка<br><strong>Крок</strong>");
+    });
+
+    it("turns blocks nested in a cell into lines of text, with a warning", () => {
+        const nested = '<table><tr><th colspan="2">а</th></tr><tr><td>б</td><td>в</td></tr></table>';
+        const expandInCell = macro("expand", param("title", "Деталі") + body("<p>раз</p><p>два</p>"));
+        const result = convert(`<table><tr><td data-highlight-colour="red">${nested}</td><td>${expandInCell}</td></tr></table>${nested}`);
+        expect(result.markdown).toBe(
+            '<table>\n<tr><td style="background-color: red">а |<br>б | в</td><td><strong>Деталі</strong><br>раз<br>два</td></tr>\n</table>\n\n' +
+                '<table>\n<tr><th colspan="2">а</th></tr>\n<tr><td>б</td><td>в</td></tr>\n</table>',
+        );
+        expect(result.warnings).toContainEqual({ code: "table-flattened" });
+    });
+
+    it("puts an HTML table and a collapsible block of a list item after its text", async () => {
+        const table = '<table><tr><td colspan="2">а</td></tr><tr><td>б</td><td>в</td></tr></table>';
+        const html = '<table>\n<tr><td colspan="2">а</td></tr>\n<tr><td>б</td><td>в</td></tr>\n</table>';
+        expect(await normalizeMarkdown(md(`<ul><li>пункт${table}</li></ul>`))).toBe(`* пункт\n\n${html}`);
+        expect(md(`<ul><li>пункт${macro("expand", param("title", "Т") + body("<p>x</p>"))}</li></ul>`)).toMatch(/^- пункт\n\n {2}<details>\n/);
+    });
+
+    it("moves images out of an HTML table too, a link in their place", () => {
+        const result = convert('<table><tr><td colspan="2">До <ac:image><ri:attachment ri:filename="plan.png"/></ac:image></td></tr><tr><td>1</td><td>2</td></tr></table>');
+        expect(result.markdown).toContain('<a href="/api/attachments/att1">plan.png</a>');
+        expect(result.markdown).toMatch(/<\/table>\n\n!\[plan\.png\]\(\/api\/attachments\/att1\)$/);
+        expect(result.warnings).toEqual([{ code: "image-moved" }]);
+    });
+
+    it("flattens merged cells for a text shown without HTML, with a warning", () => {
+        const result = convert('<table><tr><td rowspan="2">Група</td><td data-highlight-colour="red">1</td></tr><tr><td>2</td></tr></table>', { withoutHtml: true });
+        expect(result).toEqual({ markdown: "| Група | 1 |\n| --- | --- |\n|  | 2 |", warnings: [{ code: "table-flattened" }] });
     });
 
     it("clips a row span at the end of the table", () => {
@@ -253,12 +339,12 @@ describe("links, files and people", () => {
                 const escaped = sample.replace(/</g, "&lt;").replace(/>/g, "&gt;");
                 expect(md(`<p>Тег <strong><code>${escaped}</code></strong> тут</p>`)).toBe(`Тег **\`${sample}\`** тут`);
                 expect(md(`<h2><code>${escaped}</code></h2>`)).toBe(`### \`${sample}\``);
-                expect(md(macro("code", `<ac:plain-text-body><![CDATA[${sample}]]></ac:plain-text-body>`), { plainImages: true })).toBe(`\`\`\`\n${sample}\n\`\`\``);
+                expect(md(macro("code", `<ac:plain-text-body><![CDATA[${sample}]]></ac:plain-text-body>`), { withoutHtml: true })).toBe(`\`\`\`\n${sample}\n\`\`\``);
             }
         });
 
         it("writes images without a width for a text shown without HTML", () => {
-            expect(sized('ac:width="300"', { plainImages: true })).toBe("![plan.png](/api/attachments/att1)");
+            expect(sized('ac:width="300"', { withoutHtml: true })).toBe("![plan.png](/api/attachments/att1)");
         });
 
         it("lifts the image of a list inside a table cell as well", () => {
@@ -332,7 +418,9 @@ describe("macros", () => {
     });
 
     it("keeps a status in the running text", () => {
-        expect(md(`<p>Стан: ${macro("status", param("colour", "Green") + param("title", "Готово"))}.</p>`)).toBe("Стан: **Готово**.");
+        expect(md(`<p>Стан: ${macro("status", param("colour", "Green") + param("title", "Готово"))}.</p>`)).toBe('Стан: <span style="background-color: green">**Готово**</span>.');
+        expect(md(macro("status", param("title", "Чернетка")))).toBe("**Чернетка**");
+        expect(md(macro("status", param("colour", "Red") + param("title", "Стоп")), { withoutHtml: true })).toBe("**Стоп**");
     });
 
     it("keeps the content of layout macros and drops hidden excerpts", () => {

@@ -5,6 +5,7 @@
  */
 import { calloutBlock, CALLOUT_KINDS, codeFence } from "../../content/blocks.js";
 import { collapsibleBlock } from "../../content/collapsible.js";
+import { backgroundColor } from "../../content/colors.js";
 import type { StorageRenderer } from "./storage.js";
 import { childElements, findDescendant, textOf, type XmlElement, type XmlNode } from "./xml.js";
 
@@ -94,12 +95,15 @@ const content: MacroConverter = (call, render) => (paramText(call, "hidden") ===
 /** An expand is a collapsible block; without a title of its own it gets the label Confluence shows ("Expand"). */
 const expand: MacroConverter = (call, render) => {
     const body = bodyOf(call, render);
-    return body ? { block: collapsibleBlock(paramText(call, "title") || render.ctx.labels.expand, body) } : null;
+    if (!body) return null;
+    const title = paramText(call, "title") || render.ctx.labels.expand;
+    return { block: render.inCell ? `**${render.text(title)}**\n\n${body}` : collapsibleBlock(title, body) };
 };
 
+/** A status lozenge: bold text on its colour. */
 const status: MacroConverter = (call, render) => {
     const title = paramText(call, "title");
-    return title ? { inline: `**${render.text(title)}**` } : null;
+    return title ? { inline: render.colored(`**${render.text(title)}**`, { background: backgroundColor(paramText(call, "colour")) }) } : null;
 };
 
 /** A single issue keeps its key; an issue list (JQL) has no equivalent. */

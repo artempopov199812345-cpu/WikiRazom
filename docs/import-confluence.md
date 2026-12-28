@@ -95,7 +95,8 @@ jsdom) and turned into Markdown, then passed through `normalizeMarkdown` so the 
 |---|---|
 | `h1`–`h6`, `p`, `strong`/`em`/`code`/`s`, `ul`/`ol`/`li`, `blockquote`, `hr`, `br` | Same constructs. `h1` becomes `##`: the page title is the top heading |
 | `pre`, `code` and `noformat` macros (CDATA body, `language` parameter) | Fenced code block |
-| `table` | GFM table. Header row from `th` or from the first row. Cells with `colspan`/`rowspan`, nested tables or block content are flattened; the page gets a warning |
+| `table` | GFM table, its first row the header; a cell is one line. With `colspan`/`rowspan` or a cell fill it becomes an [HTML table](colours-and-merged-cells.md) that keeps the merged cells, the fills and the line breaks. Lists, nested tables and other blocks in a cell become lines of text; the page gets a `table-flattened` warning |
+| `color` and `background-color` of a `style` | [Coloured text](colours-and-merged-cells.md) in the nearest colour of the wiki's palette. Shades that are nearly black, white or grey, which pasting leaves on ordinary text, are dropped |
 | `ac:image` | Image, always a block of its own, as the editor keeps no image inside text: a paragraph, emphasis or link around it is split, and it follows a list item. An image in a heading, a checklist, a table cell or a quote follows that block (a cell keeps a link to the file in its place); the page gets an `image-moved` warning |
 | `ac:task-list` | `- [ ]` / `- [x]` checklist |
 | `ac:link` + `ri:page` | `[title](/p/<id>)` when the target is imported; otherwise a link to the original Confluence URL and a warning |
@@ -119,7 +120,7 @@ Macros (`ac:structured-macro`), through a registry so a team can add converters 
 | `widget` (embedded video or page) | Link to its address |
 | `attachments` | List of links to the page's attachments |
 | `lref-gdrive-file` (Google Drive for Confluence) | Link to the file in Google Drive, which read mode shows as a card (see [google.md](google.md)) |
-| `status` | `**TEXT**` |
+| `status` | `**TEXT**` on a background of the `colour` parameter |
 | `excerpt` | Its body |
 | `include`, `excerpt-include` | Link to the included page |
 | `jira` | Link to the issue |

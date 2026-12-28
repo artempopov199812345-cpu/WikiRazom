@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Images in the Word export: at the width they have on the page, with their caption, and never as raw HTML. */
+/** Images, colours and merged cells in the Word export: as they look on the page, and never as raw HTML. */
 import { strFromU8, unzipSync } from "fflate";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wordExport } from "../../web/src/wordExport.js";
@@ -19,6 +19,9 @@ async function documentXml(markdown: string): Promise<string> {
 }
 
 const widths = (xml: string): number[] => [...xml.matchAll(/<wp:extent cx="(\d+)"/g)].map((match) => Number(match[1]) / EMU_PER_PIXEL);
+
+/** The run of the document that holds the text. */
+const run = (xml: string, text: string): string => [...xml.matchAll(/<w:r>.*?<\/w:r>/gs)].map(([match]) => match).find((match) => match.includes(`>${text}<`)) ?? "";
 
 beforeEach(() => {
     const png = new Uint8Array(pngOf(400, 200));
@@ -53,5 +56,31 @@ describe("wordExport", () => {
             expect(xml).toContain("Схема");
             expect(xml).toContain("Станом на травень");
         }
+    });
+
+    it("keeps the colours of text, together with its other styles", async () => {
+        const xml = await documentXml('Термін <span style="color: red">завтра о **12:00**</span>, <span style="background-color: yellow">[лінк](https://example.test/)</span>');
+        expect(run(xml, "завтра о ")).toContain('<w:color w:val="e03e3e"/>');
+        expect(run(xml, "12:00")).toMatch(/<w:b\/>.*<w:color w:val="e03e3e"\/>/);
+        expect(run(xml, "Термін ")).not.toContain("w:color");
+        expect(run(xml, "лінк")).toContain('w:fill="fbf3db"');
+        expect(xml).not.toContain("span");
+    });
+
+    it("keeps merged and filled cells, their lines and inline markup", async () => {
+        const xml = await documentXml(
+            '<table>\n<tr><th colspan="2">Шапка</th></tr>\n<tr><td rowspan="2" style="background-color: green">А<br>Б</td><td><strong>ж</strong> &lt;x&gt; <a href="https://example.test/">лінк</a></td></tr>\n<tr><td><code>код</code></td></tr>\n</table>\n\nпісля',
+        );
+        expect(xml).toContain('<w:gridSpan w:val="2"/>');
+        expect(xml).toContain('<w:vMerge w:val="restart"/>');
+        expect(xml).toContain('<w:vMerge w:val="continue"/>');
+        expect(xml).toMatch(/<w:tcPr>(?:(?!<\/w:tcPr>).)*w:fill="ddedea"/);
+        expect(run(xml, "Шапка")).toContain("<w:b/>");
+        expect(run(xml, "ж")).toContain("<w:b/>");
+        expect(xml).toMatch(/А<\/w:t>.*<w:br\/>.*Б<\/w:t>/);
+        expect(xml).toContain("&lt;x&gt;");
+        expect(xml).toContain("w:hyperlink");
+        expect(xml).toContain("після");
+        expect(xml).not.toContain("&lt;td");
     });
 });

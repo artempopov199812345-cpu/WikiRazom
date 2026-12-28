@@ -2,6 +2,9 @@ import type { Db } from "./db.js";
 import { spacesAccessBatch, pageLevel } from "./permissions.js";
 import { type Actor, atLeast, notFound } from "./types.js";
 
+/** A link to a page, in Markdown or in the HTML of a table cell or a collapsible title. */
+const PAGE_LINK = /(?:\]\(|<a href=")\/p\/([a-z0-9_-]{1,100})(?=[#?\s)"])/gi;
+
 export async function syncLinks(db: Db, pageId: string, text: string, isNew: boolean) {
     if (!isNew) await db.query("DELETE FROM page_links WHERE source_id=$1", [pageId]);
     if (!text.includes("/p/")) return;
@@ -11,7 +14,7 @@ export async function syncLinks(db: Db, pageId: string, text: string, isNew: boo
         const mark = line.match(/^\s*(```|~~~)/)?.[1];
         if (mark) { if (!fence || fence === mark) fence = fence ? "" : mark; continue; }
         if (fence) continue;
-        for (const match of line.replace(/`[^`]*`/g, "").matchAll(/\]\(\/p\/([a-z0-9_-]{1,100})(?=[#?\s)])/gi)) {
+        for (const match of line.replace(/`[^`]*`/g, "").matchAll(PAGE_LINK)) {
             if (match[1] !== pageId) ids.add(match[1]);
         }
     }

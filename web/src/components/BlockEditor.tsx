@@ -35,6 +35,7 @@ import { debouncedCall } from "../editor/debouncedCall";
 import { useAuth } from "./AuthContext";
 import { writeDraft } from "../editor/drafts";
 import { ReadModeEnhancements } from "../editor/readmode/ReadModeEnhancements";
+import { singleParagraphCells } from "../editor/mergedCells";
 import { createPasteHandler, type TablePasteOffer } from "../editor/paste/handler";
 import { TablePasteChartPrompt } from "../editor/paste/TablePasteChartPrompt";
 
@@ -113,7 +114,9 @@ export function BlockEditor({
             dictionary: document.documentElement.lang === "en" ? en : uk,
             uploadFile: uploadPageId ? (file: File) => uploadToPage(uploadPageId, file) : undefined,
             // Code highlighting (Shiki, loaded on first use). Light and dark themes follow the colour scheme in CSS.
-            extensions: [syntaxHighlighter],
+            extensions: [syntaxHighlighter, singleParagraphCells],
+            // Merged and filled cells, in the menus of the table: the stored HTML form of a table holds both.
+            tables: { splitCells: true, cellBackgroundColor: true },
             // Paste of Google Docs, Sheets, Word, Excel and LibreOffice content, and of tab-separated text (see editor/paste).
             pasteHandler: createPasteHandler({ pageId: uploadPageId, onTable: setTablePaste }),
         },

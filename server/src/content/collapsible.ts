@@ -9,20 +9,15 @@
  *   </details>
  *
  * The editor holds one as BlockNote's toggleListItem. BlockNote reads this form, but writes a toggle as a bullet, so the
- * editor and the server's normalizer write documents through writeMarkdown: it writes the toggles and hands every other
- * block to BlockNote. Pure: the browser bundle uses it as well.
+ * documents of the editor and the server's normalizer go through writeMarkdown: it writes the toggles and hands every
+ * other block to BlockNote. Pure: the browser bundle uses it as well.
  */
-import { escapeAttribute, escapeText, oneLine } from "./html.js";
+import { escapeText, oneLine } from "./html.js";
+import { inlineHtml } from "./inline-html.js";
+import type { MarkdownBlock } from "./model.js";
 
 /** The editor's block type for a collapsible block. */
 export const COLLAPSIBLE_TYPE = "toggleListItem";
-
-export interface MarkdownBlock {
-    type: string;
-    props?: Record<string, unknown>;
-    content?: unknown;
-    children?: MarkdownBlock[];
-}
 
 /**
  * Markdown of a document: collapsible blocks in the form above, runs of other blocks through `serialize`. A document
@@ -42,7 +37,7 @@ export function writeMarkdown<T extends MarkdownBlock>(blocks: readonly T[], ser
             continue;
         }
         flush();
-        parts.push(detailsBlock(summaryHtml(block.content), writeMarkdown((block.children ?? []) as T[], serialize).trim()));
+        parts.push(detailsBlock(inlineHtml(block.content), writeMarkdown((block.children ?? []) as T[], serialize).trim()));
     }
     flush();
     return `${parts.filter(Boolean).join("\n\n")}\n`;
@@ -59,29 +54,6 @@ export function collapsibleBlock(title: string, body: string): string {
 
 function detailsBlock(summary: string, body: string): string {
     return ["<details>", `<summary>${summary}</summary>`, ...(body ? ["", body] : []), "", "</details>"].join("\n");
-}
-
-const STYLE_TAGS: readonly (readonly [string, string])[] = [
-    ["code", "code"],
-    ["strike", "s"],
-    ["underline", "u"],
-    ["italic", "em"],
-    ["bold", "strong"],
-];
-
-/** The title's inline content as HTML: Markdown is not read inside <summary>, so styles and links become tags. */
-function summaryHtml(content: unknown): string {
-    if (typeof content === "string") return escapeText(oneLine(content));
-    if (!Array.isArray(content)) return "";
-    return content
-        .map((node: unknown) => {
-            if (!node || typeof node !== "object") return "";
-            const item = node as { type?: unknown; text?: unknown; href?: unknown; content?: unknown; styles?: Record<string, unknown> };
-            if (item.type === "link" && typeof item.href === "string") return `<a href="${escapeAttribute(item.href)}">${summaryHtml(item.content)}</a>`;
-            if (typeof item.text !== "string") return "";
-            return STYLE_TAGS.reduce((html, [style, tag]) => (item.styles?.[style] === true ? `<${tag}>${html}</${tag}>` : html), escapeText(oneLine(item.text)));
-        })
-        .join("");
 }
 
 const DETAILS_OPEN = /<details(?=[\s>])[^>]*>/i;
