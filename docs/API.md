@@ -27,6 +27,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/pages/:id/preview | | `{id,title,spaceId,spaceKey,spaceName,spaceIcon,excerpt,owner,updatedAt}`, excerpt up to 180 characters of plain text | route only (routes/page-preview.ts), same read check as getPage |
 | POST | /api/pages | `{spaceId,parentId?,title,contentMd?,status?,tags?,reviewIntervalDays?,message?}` | `PageDto` | createPage |
 | PATCH | /api/pages/:id | `{baseVersion,title?,contentMd?,status?,tags?,reviewIntervalDays?,ownerId?,message?}` | `PageDto` (409 on stale baseVersion) | updatePage |
+| POST | /api/pages/:id/copy | `{spaceId,parentId?,title?,withSubpages?}` | `PageDto` of the copy (201), with the files; subpages the caller cannot see are left out, at most 500 pages | copyPage |
 | POST | /api/pages/:id/move | `{parentId,position?}` | `PageDto` | movePage |
 | DELETE | /api/pages/:id | | 204 (with its subpages, to the trash of the space) | deletePage |
 | GET | /api/spaces/:id/trash | | `TrashItemDto[]`, deletions the caller could undo (admin on every page), latest first | listTrash |

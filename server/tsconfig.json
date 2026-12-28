@@ -74,6 +74,7 @@
     "test/web-use-async.test.ts",
     "test/web-change-password.test.ts",
     "test/web-trash-modal.test.ts",
+    "test/web-copy-page-modal.test.ts",
     "test/web-color-menu.test.ts",
     "test/web-merged-cells.test.ts",
     "test/web-word-export.test.ts"

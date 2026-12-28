@@ -79,6 +79,26 @@ export function splitLines(content: unknown): InlineNode[] {
 const joinLines = (lines: readonly InlineNode[][]): InlineNode[] =>
     lines.flatMap((line, index) => (index === 0 ? line : [{ type: "text", text: LINE_BREAK, styles: {} }, ...line]));
 
+export interface Run<T> {
+    value: T;
+    nodes: InlineNode[];
+}
+
+/** Neighbours of one value as one run. A link whose text has more than one becomes a link for each. */
+export function runsOf<T>(nodes: readonly InlineNode[], valueOf: (node: InlineNode) => T, same: (a: T, b: T) => boolean): Run<T>[] {
+    const runs: Run<T>[] = [];
+    const add = (node: InlineNode, value: T): void => {
+        const last = runs.at(-1);
+        if (last && same(last.value, value)) last.nodes.push(node);
+        else runs.push({ value, nodes: [node] });
+    };
+    for (const node of nodes) {
+        if (node.type === "link") for (const part of runsOf(inlineNodes(node.content), valueOf, same)) add({ ...node, content: part.nodes }, part.value);
+        else add(node, valueOf(node));
+    }
+    return runs;
+}
+
 export function tableOf(block: MarkdownBlock): TableContent | undefined {
     const content = block.content as TableContent | undefined;
     return block.type === "table" && Array.isArray(content?.rows) ? content : undefined;

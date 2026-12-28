@@ -13,6 +13,54 @@ const paragraph = (...content: unknown[]): CoreBlock => ({ type: "paragraph", co
 const cell = (content: unknown, props: Record<string, unknown> = {}) => ({ type: "tableCell", content, props });
 const table = (rows: unknown[][], more = {}): CoreBlock => ({ type: "table", content: { type: "tableContent", headerRows: 1, rows: rows.map((cells) => ({ cells })), ...more } });
 
+describe("underline and emphasis in the editor", () => {
+    it("is saved with the underline and opened with it, inside a colour and around a link", async () => {
+        const underline = { underline: true };
+        const saved = await save([
+            paragraph(text("Це "), text("важ", { ...underline, bold: true }), text("ливо", underline), text(" і "), text("червоне", { ...underline, textColor: "red" }), text(" теж", { textColor: "red" })),
+            { type: "heading", props: { level: 2 }, content: [{ type: "link", href: "/p/1", content: [text("лінк", underline), text(" далі")] }] },
+        ]);
+        expect(saved).toBe('Це <u>**важ**ливо</u> і <span style="color: red"><u>червоне</u> теж</span>\n\n## <u>[лінк](/p/1)</u>[ далі](/p/1)');
+        expect(await normalizeMarkdown(saved)).toBe(saved);
+        expect((await load(saved))[0].content).toEqual([
+            text("Це "),
+            text("важ", { bold: true, underline: true }),
+            text("ливо", underline),
+            text(" і "),
+            text("червоне", { ...underline, textColor: "red" }),
+            text(" теж", { textColor: "red" }),
+        ]);
+    });
+
+    it("underlines each line of its own, and leaves inline code out", async () => {
+        const saved = await save([paragraph(text("один\nдва", { underline: true }), text("код", { underline: true, code: true }))]);
+        expect(saved).toBe("<u>один</u>\\\n<u>два</u>`код`");
+        expect(await normalizeMarkdown(saved)).toBe("<u>один</u>\\\n<u>два</u>`код`");
+    });
+
+    it("keeps the underline in a table with pipes and in one stored as HTML", async () => {
+        const styled = [text("план", { underline: true })];
+        const pipes = await save([table([[cell(styled)], [cell("1")]])]);
+        expect(pipes).toContain("| <u>план</u> |");
+        expect(await normalizeMarkdown(pipes)).toBe(pipes);
+        const html = await save([table([[cell(styled, { colspan: 2 })], [cell("1"), cell("2")]])]);
+        expect(html).toContain('<th colspan="2"><u>план</u></th>');
+        expect(await normalizeMarkdown(html)).toBe(html);
+    });
+
+    it.each(["bold", "italic", "strike"])("puts the spaces at the edges of %s text outside its marks", async (style) => {
+        const mark = { bold: "**", italic: "*", strike: "~~" }[style];
+        const saved = await save([paragraph(text("Термін"), text(" завтра ", { [style]: true }), text("о 12"))]);
+        expect(saved).toBe(`Термін ${mark}завтра${mark} о 12`);
+        expect(await normalizeMarkdown(saved)).toBe(saved);
+    });
+
+    it("does not turn a paragraph that starts with emphasised spaces into code", async () => {
+        const saved = await save([paragraph(text("Термін")), paragraph(text("     завтра", { bold: true }))]);
+        expect(saved).toBe("Термін\n\n**завтра**");
+    });
+});
+
 describe("coloured text in the editor", () => {
     it("is saved with its colours and opened with them", async () => {
         const saved = await save([paragraph(text("Термін "), text("завтра", { textColor: "red", bold: true }), text(" о 12", { textColor: "red" }), text("!", { backgroundColor: "yellow" }))]);

@@ -84,6 +84,7 @@ export type Directory = Awaited<ReturnType<Services["directory"]>>;
 export type CreateSpaceInput = Parameters<Services["createSpace"]>[1];
 export type UpdateSpaceInput = Parameters<Services["updateSpace"]>[2];
 export type CreatePageInput = Parameters<Services["createPage"]>[1];
+export type CopyPageInput = Parameters<Services["copyPage"]>[2];
 export type UpdatePageInput = Parameters<Services["updatePage"]>[2];
 export type CreateProposalInput = Parameters<Services["createProposal"]>[1];
 export type AcceptProposalInput = NonNullable<Parameters<Services["acceptProposal"]>[2]>;
@@ -350,6 +351,7 @@ export const api = {
     getPage: (id: string) => get<PageDto>(`/pages/${encodeURIComponent(id)}`),
     createPage: (input: CreatePageInput) => post<PageDto>("/pages", input),
     updatePage: (id: string, input: UpdatePageInput) => patch<PageDto>(`/pages/${encodeURIComponent(id)}`, input),
+    copyPage: (id: string, input: CopyPageInput) => post<PageDto>(`/pages/${encodeURIComponent(id)}/copy`, input),
     movePage: (id: string, parentId: string | null, position?: number) =>
         post<PageDto>(`/pages/${encodeURIComponent(id)}/move`, { parentId, position }),
     deletePage: (id: string) => del(`/pages/${encodeURIComponent(id)}`),

@@ -1,8 +1,9 @@
 import { COLORS_DEFAULT } from "@blocknote/core";
 import { Document, HeadingLevel, Paragraph, TextRun, Packer, ExternalHyperlink, ShadingType, Table, TableCell, TableRow, WidthType, ImageRun, type IRunOptions, type ParagraphChild } from "docx";
 import { marked, type Token } from "marked";
-import { type Colors, cssColors, groupColored, type PaletteColor } from "../../server/src/content/colors.js";
+import { type Colors, cssColors, type PaletteColor } from "../../server/src/content/colors.js";
 import { type ImageTag, readImageTag } from "../../server/src/content/images.js";
+import { groupTagged } from "../../server/src/content/inline-tags.js";
 
 /** Tokens of an image stored as HTML (it has a width or a caption): the image, then its caption on a line of its own. */
 function withImages(token:Token):(Token & Pick<ImageTag,"width">)[] {
@@ -13,7 +14,7 @@ function withImages(token:Token):(Token & Pick<ImageTag,"width">)[] {
     return [{type:"image",raw:token.raw,href:url,text:alt,width},...(caption?[{type:"br",raw:""},{type:"em",raw:caption,text:caption,tokens:[text(caption)]}]:[])];
 }
 
-type RunStyle=Pick<IRunOptions,"bold"|"italics"|"color"|"shading">;
+type RunStyle=Pick<IRunOptions,"bold"|"italics"|"underline"|"color"|"shading">;
 
 const shading=(color:PaletteColor)=>({type:ShadingType.CLEAR,fill:COLORS_DEFAULT[color].background.slice(1)});
 const colorStyle=({text,background}:Colors):RunStyle=>({...(text?{color:COLORS_DEFAULT[text].text.slice(1)}:{}),...(background?{shading:shading(background)}:{})});
@@ -28,6 +29,7 @@ function htmlTokens(parent:Node):Token[] {
             case "BR": return {type:"br",raw:""};
             case "STRONG": return {type:"strong",raw:text,text,tokens};
             case "EM": return {type:"em",raw:text,text,tokens};
+            case "U": return {type:"underlined",raw:text,tokens};
             case "CODE": return {type:"codespan",raw:text,text};
             case "A": return {type:"link",raw:text,href:node.getAttribute("href")??"",text,tokens};
             case "SPAN": return {type:"colored",raw:text,colors:cssColors(node.getAttribute("style")??""),tokens};
@@ -53,10 +55,12 @@ async function htmlTable(html:string):Promise<Table|undefined> {
 
 async function inline(tokens:Token[], style:RunStyle={}):Promise<ParagraphChild[]> {
     const out:ParagraphChild[]=[];
-    const grouped:Token[]=groupColored(tokens);
+    const grouped:Token[]=groupTagged(tokens);
     for(const t of grouped.flatMap(withImages)){
         if(t.type==="colored"){
             out.push(...await inline(t.tokens ?? [],{...style,...colorStyle(t.colors as Colors)}));
+        } else if(t.type==="underlined"){
+            out.push(...await inline(t.tokens ?? [],{...style,underline:{}}));
         } else if(t.type==="strong"||t.type==="em"){
             out.push(...await inline(t.tokens ?? [],{...style,...(t.type==="strong"?{bold:true}:{italics:true})}));
         } else if(t.type==="link"||t.type==="image"){

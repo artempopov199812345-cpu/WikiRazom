@@ -365,6 +365,10 @@ export interface Services {
     // needs "edit"; baseVersion must equal current version else 409 conflict. Creates a revision. Icon and cover alone need no
     // baseVersion and write no revision (they are changed in place, like a tag change without a new version).
     updatePage(a: Actor, id: string, i: { baseVersion?: number; title?: string; contentMd?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; ownerId?: string | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
+    // needs "read" on the page and "edit" on the new parent, or on the space when parentId is null. Copies the text, tags, icon,
+    // cover and files, with withSubpages also of the subpages the actor sees; links between copied pages lead to the copies.
+    // History, comments and permissions stay behind, except denials: the copy stays closed to those the page was closed to.
+    copyPage(a: Actor, id: string, i: { spaceId: string; parentId?: string | null; title?: string; withSubpages?: boolean }): Promise<PageDto>;
     // needs "edit" on page and on the new parent/space; no cycles
     movePage(a: Actor, id: string, i: { parentId: string | null; position?: number }): Promise<PageDto>;
     deletePage(a: Actor, id: string): Promise<void>; // needs "admin" on page; soft delete incl. subtree

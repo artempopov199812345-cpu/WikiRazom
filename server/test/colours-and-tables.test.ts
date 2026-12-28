@@ -1,6 +1,7 @@
 /** Coloured text and tables with merged cells: the palette, the stored forms, and the code that reads the text of a page. */
 import { describe, expect, it } from "vitest";
-import { backgroundColor, colorRuns, colorTag, cssColors, groupColored, PALETTE, plainColors, textColor } from "../src/content/colors.js";
+import { backgroundColor, colorRuns, colorTag, cssColors, PALETTE, textColor } from "../src/content/colors.js";
+import { groupTagged, plainTags } from "../src/content/inline-tags.js";
 import { scanDocument } from "../src/content/markdown-scan.js";
 import { type HtmlCell, tableHtml } from "../src/content/tables.js";
 import { validateContent } from "../src/content/validate.js";
@@ -55,12 +56,15 @@ describe("coloured text", () => {
     it("groups the tokens of a lexer between two tags, nested tags included, and keeps an unclosed run", () => {
         const html = (raw: string) => ({ type: "html", raw });
         const x = { type: "text", raw: "x" };
-        expect(groupColored([html(colorTag({ text: "red" })), x, html(colorTag({ background: "blue" })), x, html("</span>"), html("</span>"), x])).toEqual([
+        expect(groupTagged([html(colorTag({ text: "red" })), x, html(colorTag({ background: "blue" })), x, html("</span>"), html("</span>"), x])).toEqual([
             { type: "colored", raw: "", colors: { text: "red" }, tokens: [x, { type: "colored", raw: "", colors: { background: "blue" }, tokens: [x] }] },
             x,
         ]);
-        expect(groupColored([html("<span class='a'>"), x])).toEqual([{ type: "colored", raw: "", colors: {}, tokens: [x] }]);
-        expect(groupColored([html("</span>"), html("<b>")])).toEqual([html("</span>"), html("<b>")]);
+        expect(groupTagged([html("<span class='a'>"), x])).toEqual([{ type: "colored", raw: "", colors: {}, tokens: [x] }]);
+        expect(groupTagged([html("<u>"), html("<span>"), x, html("</span>"), html("</u>")])).toEqual([
+            { type: "underlined", raw: "", tokens: [{ type: "colored", raw: "", colors: {}, tokens: [x] }] },
+        ]);
+        expect(groupTagged([html("</span>"), html("<b>")])).toEqual([html("</span>"), html("<b>")]);
     });
 
     it.each([
@@ -168,7 +172,8 @@ describe("code that reads the text of a page", () => {
     it("indexes text without the tags, words whole", () => {
         expect(markdownToPlain('кр<span style="color: red">асн</span>ий, <span style="color: red">**термін**</span>.')).toBe("красний, термін.");
         expect(markdownToPlain(MERGED)).toBe("Шапка А Б ж л с к 1 &lt; 2 z");
-        expect(plainColors("a <b> </span>")).toBe("a <b> ");
+        expect(plainTags("a <b> </span><u>x</u>")).toBe("a <b> x");
+        expect(markdownToPlain("під<u>крес</u>лене")).toBe("підкреслене");
     });
 
     it("names a section by its text", () => {

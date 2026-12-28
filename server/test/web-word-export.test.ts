@@ -34,6 +34,13 @@ afterEach(() => {
 });
 
 describe("wordExport", () => {
+    it("underlines text of a paragraph and of a merged table", async () => {
+        const xml = await documentXml('Це <u>**важ**ливо</u> й усе\n\n<table>\n<tr><th colspan="2"><u>план</u></th></tr>\n<tr><td>1</td><td>2</td></tr>\n</table>');
+        for (const text of ["важ", "ливо", "план"]) expect(run(xml, text)).toContain("<w:u ");
+        expect(run(xml, " й усе")).not.toContain("<w:u ");
+        expect(xml).not.toContain("&lt;u");
+    });
+
     it("draws an image at its width, one without a width at its own size, and never enlarges one", async () => {
         const image = (width: number): string => `<img alt="Схема" src="/api/attachments/1" width="${width}">`;
         const xml = await documentXml([image(100), "![Схема](/api/attachments/1)", image(900)].join("\n\n"));

@@ -32,8 +32,13 @@ describe("text and structure", () => {
 
     it("keeps inline formatting with spaces outside the markers", () => {
         expect(md("<p>Це <strong>жирний </strong>і <em>курсив</em>, <s>старе</s>, <u>підкреслене</u>.</p>")).toBe(
-            "Це **жирний** і *курсив*, ~~старе~~, підкреслене.",
+            "Це **жирний** і *курсив*, ~~старе~~, <u>підкреслене</u>.",
         );
+    });
+
+    it("keeps the underline of a cell stored as HTML, and none in a comment", () => {
+        expect(md('<table><tbody><tr><td colspan="2"><u>План</u></td></tr><tr><td>1</td><td>2</td></tr></tbody></table>')).toContain('<td colspan="2"><u>План</u></td>');
+        expect(md("<p><u>План</u></p>", { withoutHtml: true })).toBe("План");
     });
 
     it("keeps the colour of text by the wiki's palette, outside emphasis and images, and drops near-black shades", async () => {

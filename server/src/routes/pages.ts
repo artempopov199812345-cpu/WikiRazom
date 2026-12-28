@@ -48,6 +48,13 @@ const updatePageBody = z.object({
     message: z.string().optional(),
 });
 
+const copyPageBody = z.object({
+    spaceId: z.string(),
+    parentId: z.string().nullable().optional(),
+    title: z.string().optional(),
+    withSubpages: z.boolean().optional(),
+});
+
 const movePageBody = z.object({
     parentId: z.string().nullable(),
     position: z.number().int().optional(),
@@ -126,6 +133,13 @@ function registerPageCrud(app: FastifyInstance, services: RouteCtx["services"]):
     app.patch<PageIdRoute>("/api/pages/:id", async (req) => {
         const body = parseWith(updatePageBody, req.body);
         return services.updatePage(actorOf(req), req.params.id, body);
+    });
+
+    app.post<PageIdRoute>("/api/pages/:id/copy", async (req, reply) => {
+        const body = parseWith(copyPageBody, req.body);
+        const dto = await services.copyPage(actorOf(req), req.params.id, body);
+        reply.code(201);
+        return dto;
     });
 
     app.post<PageIdRoute>("/api/pages/:id/move", async (req) => {

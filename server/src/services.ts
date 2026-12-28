@@ -7,10 +7,10 @@
  *
  * Inside `db.tx(async (t) => ...)` only `t` is used (PGlite is single-connection).
  */
-import { syncLinks } from "./page-links.js";
+import { relinkCopy, syncLinks } from "./page-links.js";
 import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
-import { storeBlob, collectBlobs } from "./storage.js";
+import { attachmentsToCopy, collectBlobs, copyAttachments, lockBlobs, storeBlob } from "./storage.js";
 import { checkUpload, sha256Hex } from "./attachments.js";
 import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash, sha256 } from "./auth.js";
 import { type Db, newId } from "./db.js";
@@ -21,6 +21,7 @@ import { MCP_TOOLS } from "./contract.js";
 import { checkWebhookTarget, deliverTest, newWebhookSecret, normalizeEvents, parseWebhookUrl, type WebhookRow } from "./webhooks.js";
 import { normalizeMarkdown } from "./markdown.js";
 import { checkCover, checkIcon } from "./content/covers.js";
+import { plainTags } from "./content/inline-tags.js";
 import { IN_PROCESS_MAX_CHARS, lineDiffAsync, mergeResultAsync, type MergeResult } from "./text-ops.js";
 import { countChangedLines, proposalLines } from "./proposal-stats.js";
 import { runSearch } from "./search/run.js";
@@ -82,6 +83,8 @@ const MAX_EXPORT_TRAIL_CHARS = 480;
 export const MAX_PINNED = 6;
 const MAX_OWNERS = 5;
 const MAX_PAGE_META = 2000;
+/** Pages one copy may make: they are all written in one transaction, which holds the tree of the space. */
+export const MAX_COPY_PAGES = 500;
 /** Showcase card excerpts are shorter than the discovery ones (160). */
 const START_EXCERPT_CHARS = 140;
 
@@ -92,6 +95,7 @@ const START_EXCERPT_CHARS = 140;
 const WRITE_TOOL = {
     createPage: "create_page",
     updatePage: "update_page",
+    copyPage: "create_page",
     movePage: "update_page",
     deletePage: "update_page",
     undeletePage: "update_page",
@@ -520,7 +524,7 @@ function exportTrail(segments: string[]): string {
 
 /** Plain text of Markdown for snippets. Linear in the input size. */
 export function stripMarkdown(md: string): string {
-    return stripLinks(md)
+    return stripLinks(plainTags(md))
         .replace(/[#*`>[\]()_]/g, "")
         .replace(/\s+/g, " ")
         .trim();
@@ -855,6 +859,27 @@ async function lockLiveParent(t: Db, spaceId: string, parentId: string): Promise
     if (parent.space_id !== spaceId) throw badRequest("Батьківська сторінка належить іншому простору");
 }
 
+interface NewPagePlace {
+    level: Level;
+    /** What the new page inherits its access from, the nearest first: its parent, the pages above it, the space. */
+    path: string[];
+}
+
+/** Where a new page goes, once the actor may edit its parent there, or the space itself for a top-level page. */
+async function placeForNewPage(s: Scope, spaceId: string, parentId: string | null): Promise<NewPagePlace> {
+    if (!parentId) return { level: (await spaceFor(s, spaceId, "edit")).level, path: [spaceId] };
+    const parent = await readPage(s, parentId, "edit");
+    if (parent.row.space_id !== spaceId) throw badRequest("Батьківська сторінка належить іншому простору");
+    return { level: parent.level, path: accessPath(parent.view, parent.row) };
+}
+
+/** The page, the pages above it and their space: the resources whose permissions decide on the page, the nearest first. */
+function accessPath(view: PageView, row: Pick<PageRow, "id" | "space_id">): string[] {
+    const path = new Set<string>();
+    for (let id: string | null | undefined = row.id; id && !path.has(id); id = view.pages.get(id)?.parent_id) path.add(id);
+    return [...path, row.space_id];
+}
+
 async function nextPosition(db: Db, spaceId: string, parentId: string | null): Promise<number> {
     const row = await db.one<{ p: number }>(
         `SELECT COALESCE(MAX(position), -1) + 1 AS p FROM pages
@@ -904,6 +929,49 @@ function subtreeIds(live: { id: string; parent_id: string | null }[], rootId: st
         }
     }
     return out;
+}
+
+/** A page and the pages below it as the actor sees them in the tree: a page under one they cannot read is not shown there. */
+async function readableBranch(s: Scope, root: PageRow): Promise<string[]> {
+    const { pages, levels } = await spaceFor(s, root.space_id);
+    return subtreeIds(sortPages(pages).filter((page) => atLeast(levels.get(page.id) ?? "none", "read")), root.id);
+}
+
+/**
+ * Denials of the copied pages stay on their copies, so copying never opens a page to those it was closed to. The first copy
+ * also gets those its page inherits, unless it inherits them in its new place as well. Permissions that widen access stay
+ * behind: giving them takes an admin. The copier keeps the level of the new place on every copy with a denial.
+ */
+async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>, sourcePath: readonly string[], place: NewPagePlace): Promise<void> {
+    const grants = await t.query<{ resource_id: string; principal_type: PrincipalKind; principal_id: string; level: Level }>(
+        "SELECT resource_id, principal_type, principal_id, level FROM grants WHERE resource_id = ANY($1::text[])",
+        [[...pageIds.keys(), ...sourcePath]],
+    );
+    const rootId = sourcePath[0];
+    const isCopier = (grant: (typeof grants)[number]) => grant.principal_type === a.type && grant.principal_id === a.id;
+    const denials = new Map<string, typeof grants>();
+    for (const pageId of pageIds.keys()) {
+        if (pageId !== rootId) denials.set(pageId, grants.filter((grant) => grant.resource_id === pageId));
+    }
+    // The nearest rule for a principal hides the ones above it.
+    const nearest = new Map<string, (typeof grants)[number]>();
+    for (const id of sourcePath) {
+        for (const grant of grants.filter((item) => item.resource_id === id)) {
+            const principal = `${grant.principal_type}:${grant.principal_id}`;
+            if (!nearest.has(principal)) nearest.set(principal, grant);
+        }
+    }
+    denials.set(rootId, [...nearest.values()].filter((grant) => !place.path.includes(grant.resource_id)));
+
+    // A workspace admin needs no grant, and must not keep the admin level on the page after losing that role.
+    const copierLevel = a.type === "user" && a.isAdmin ? "edit" : place.level;
+    for (const [pageId, own] of denials) {
+        const kept = own.filter((grant) => grant.level === "none" && !isCopier(grant));
+        if (kept.length === 0) continue;
+        for (const grant of [...kept, { principal_type: a.type, principal_id: a.id, level: copierLevel }]) {
+            await t.query("INSERT INTO grants (id, resource_type, resource_id, principal_type, principal_id, level) VALUES ($1, 'page', $2, $3, $4, $5)", [newId(), pageIds.get(pageId), grant.principal_type, grant.principal_id, grant.level]);
+        }
+    }
 }
 
 /** The actor must be admin on every page of a branch that goes to the trash or comes back, not only on its root. */
@@ -1956,7 +2024,7 @@ export async function spaceExport(db: Db, a: Actor, spaceId: string, batchSize =
 }
 
 function pageServices(db: Db): Part<
-    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "movePage" | "deletePage" | "listTrash" | "undeletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
+    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "copyPage" | "movePage" | "deletePage" | "listTrash" | "undeletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
 > {
     return {
         async getPage(a, id) {
@@ -1996,14 +2064,8 @@ function pageServices(db: Db): Part<
             const s = scope(db, a);
             const title = requireTitle(i.title, "Назва");
             const parentId = i.parentId ?? null;
-            let spaceId = i.spaceId;
-            if (parentId) {
-                const parent = await readPage(s, parentId, "edit");
-                if (i.spaceId !== parent.row.space_id) throw badRequest("Батьківська сторінка належить іншому простору");
-                spaceId = parent.row.space_id;
-            } else {
-                await spaceFor(s, spaceId, "edit");
-            }
+            const { spaceId } = i;
+            await placeForNewPage(s, spaceId, parentId);
             const page: NewPage = {
                 id: newId(),
                 spaceId,
@@ -2072,6 +2134,56 @@ function pageServices(db: Db): Part<
                 await writeAppearance(t, a, cur, { icon, cover });
             });
             return pageDtoById(db, a, id);
+        },
+
+        async copyPage(a, id, i) {
+            requireTool(a, WRITE_TOOL.copyPage);
+            const s = scope(db, a);
+            const { row: source, view } = await readPage(s, id);
+            const title = i.title === undefined ? source.title : requireTitle(i.title, "Назва");
+            const { spaceId } = i;
+            const parentId = i.parentId ?? null;
+            const place = await placeForNewPage(s, spaceId, parentId);
+            const branch = i.withSubpages ? await readableBranch(s, source) : [id];
+            if (branch.length > MAX_COPY_PAGES) throw badRequest(`За раз можна скопіювати не більше ${MAX_COPY_PAGES} сторінок, а тут ${branch.length}`);
+            const copyId = newId();
+            await db.tx(async (t) => {
+                await lockSpaceTree(t, spaceId);
+                // Before the parent's row: an upload to the parent takes these two locks in the same order.
+                await lockBlobs(t);
+                if (parentId) await lockLiveParent(t, spaceId, parentId);
+                const rows = new Map((await t.query<PageRow>(`${PAGE_SQL} WHERE p.id = ANY($1::text[]) AND p.deleted_at IS NULL`, [branch])).map((row) => [row.id, row]));
+                if (!rows.has(id)) throw notFound("Сторінку не знайдено");
+                // Parents come first, so a page whose parent was deleted since the read above is left out with it.
+                const pageIds = new Map([[id, copyId]]);
+                for (const pageId of branch) {
+                    const parent = rows.get(pageId)?.parent_id;
+                    if (parent && pageIds.has(parent) && pageId !== id) pageIds.set(pageId, newId());
+                }
+                const files = await attachmentsToCopy(t, spaceId, [...pageIds.keys()]);
+                const fileIds = new Map(files.map((file) => [file.id, newId()]));
+                for (const [pageId, newPageId] of pageIds) {
+                    const row = rows.get(pageId)!;
+                    const page: NewPage = {
+                        ...fieldsOf(row),
+                        id: newPageId,
+                        spaceId,
+                        parentId: pageId === id ? parentId : pageIds.get(row.parent_id!)!,
+                        title: pageId === id ? title : row.title,
+                        contentMd: relinkCopy(row.content_md, pageIds, fileIds),
+                        ownerId: a.type === "user" ? a.id : null,
+                        icon: row.icon,
+                        cover: row.cover,
+                        by: byOf(a),
+                        message: "Скопійовано",
+                    };
+                    await insertPage(t, db, page);
+                    await audit(t, a, "page.create", "page", page.id, { spaceId, parentId: page.parentId, title: page.title, copiedFrom: pageId });
+                }
+                await copyAttachments(t, files, pageIds, fileIds, byOf(a));
+                await copyDenials(t, a, pageIds, accessPath(view, source), place);
+            });
+            return pageDtoById(db, a, copyId);
         },
 
         async movePage(a, id, i) {

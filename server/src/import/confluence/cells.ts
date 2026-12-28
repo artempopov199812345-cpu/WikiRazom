@@ -3,7 +3,8 @@
  * inline content, a line for each paragraph, list item, table row and line of code. Pure.
  */
 import { getDefaults, Lexer, type Token, Tokenizer, type Tokens } from "marked";
-import { type Colors, groupColored } from "../../content/colors.js";
+import type { Colors } from "../../content/colors.js";
+import { groupTagged } from "../../content/inline-tags.js";
 import { type InlineNode, LINE_BREAK } from "../../content/model.js";
 
 type Styles = Record<string, unknown>;
@@ -66,7 +67,7 @@ const MARKERS: Readonly<Record<string, string>> = { strong: "bold", em: "italic"
 
 function nodesOf(tokens: readonly Token[], outer: Styles = {}): InlineNode[] {
     let styles = outer;
-    const grouped: Token[] = groupColored(tokens);
+    const grouped: Token[] = groupTagged(tokens);
     return grouped.flatMap((token): InlineNode[] => {
         const marker = MARKERS[token.type];
         if (marker) {
@@ -79,6 +80,8 @@ function nodesOf(tokens: readonly Token[], outer: Styles = {}): InlineNode[] {
                 const { text, background } = token.colors as Colors;
                 return nested({ ...(text ? { textColor: text } : {}), ...(background ? { backgroundColor: background } : {}) });
             }
+            case "underlined":
+                return nested({ underline: true });
             case "link":
                 return [{ type: "link", href: token.href, content: nested() }];
             case "br":

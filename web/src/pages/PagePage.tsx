@@ -11,6 +11,7 @@ import { AppPage, ConfirmModal, EmptyState, ErrorAlert, LoadingLines } from "../
 import { CreatePageModal } from "../components/CreatePageModal";
 import { DiagramPickerModal } from "../components/DiagramPickerModal";
 import { diagramHref, escapeLinkLabel } from "../diagrams";
+import { CopyPageModal } from "../components/CopyPageModal";
 import { MovePageModal } from "../components/MovePageModal";
 import { PageActionBar, type PageTabValue } from "../components/PageActionBar";
 import { PageAttachmentsTab } from "../components/PageAttachmentsTab";
@@ -111,6 +112,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     const focus = useFocusMode(mode === "view" && wide);
 
     const [createOpened, createHandlers] = useDisclosure(false);
+    const [copyOpened, copyHandlers] = useDisclosure(false);
     const [moveOpened, moveHandlers] = useDisclosure(false);
     const [settingsOpened, settingsHandlers] = useDisclosure(false);
     const [permsOpened, permsHandlers] = useDisclosure(false);
@@ -450,6 +452,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                         onPropose={() => setMode("propose")}
                         onVerify={() => void verify()}
                         onCreateChild={createHandlers.open}
+                        onCopy={copyHandlers.open}
                         onMove={moveHandlers.open}
                         onInsertDiagram={pickerHandlers.open}
                         onSettings={settingsHandlers.open}
@@ -608,6 +611,8 @@ function PageScreen({ pageId }: { pageId: string }) {
                     />
                 </Drawer>
             )}
+
+            {page && <CopyPageModal opened={copyOpened} onClose={copyHandlers.close} page={page} />}
 
             {page && canEdit && (
                 <>

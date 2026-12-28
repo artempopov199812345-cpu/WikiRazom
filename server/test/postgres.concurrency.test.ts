@@ -15,6 +15,7 @@ import { type Db, newId, openDb } from "../src/db.js";
 import { purgeExpired } from "../src/retention.js";
 import { createServices } from "../src/services.js";
 import { createSettingsStore } from "../src/settings/index.js";
+import { lockBlobs } from "../src/storage.js";
 import type { Actor } from "../src/types.js";
 import { initdbArgs } from "../scripts/pg-initdb.js";
 
@@ -71,6 +72,24 @@ describe.skipIf(skip)("PostgreSQL concurrency", () => {
         pgCtl?.();
         rmSync(dir, { recursive: true, force: true });
     }, 60_000);
+
+    it("copies a page under a parent that is receiving a file without a deadlock", async () => {
+        const space = await svc.createSpace(admin, { key: "COPYLOCK", name: "Копіювання" });
+        const parent = await svc.createPage(admin, { spaceId: space.id, title: "Батьківська" });
+        const original = await svc.createPage(admin, { spaceId: space.id, title: "Оригінал" });
+        await svc.uploadAttachment(admin, original.id, { fileName: "a.txt", mimeType: "text/plain", data: Buffer.from("Файл") });
+        let copying: Promise<unknown> | undefined;
+        // The locks of an upload to the parent, in its order, with the copy started in between.
+        await db.tx(async (t) => {
+            await lockBlobs(t);
+            copying = svc.copyPage(admin, original.id, { spaceId: space.id, parentId: parent.id });
+            copying.catch(() => {});
+            await delay(300);
+            await t.query("UPDATE pages SET search_indexed_at = NULL WHERE id = $1", [parent.id]);
+        });
+        const copy = (await copying) as { id: string };
+        expect(await svc.listAttachments(admin, copy.id)).toHaveLength(1);
+    });
 
     it("lets exactly one of N parallel saves on the same base version win", async () => {
         const sp = await svc.createSpace(admin, { key: "race1", name: "Гонка" });

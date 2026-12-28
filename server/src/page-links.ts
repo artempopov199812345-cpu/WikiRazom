@@ -5,6 +5,16 @@ import { type Actor, atLeast, notFound } from "./types.js";
 /** A link to a page, in Markdown or in the HTML of a table cell or a collapsible title. */
 const PAGE_LINK = /(?:\]\(|<a href=")\/p\/([a-z0-9_-]{1,100})(?=[#?\s)"])/gi;
 
+const PAGE_OR_FILE = /(\/p\/|\/api\/attachments\/)([a-z0-9_-]{1,100})/gi;
+
+/** Text of a copied page: links to the pages and files copied with it lead to their copies, all others stay. */
+export function relinkCopy(text: string, pageIds: ReadonlyMap<string, string>, fileIds: ReadonlyMap<string, string>): string {
+    return text.replace(PAGE_OR_FILE, (link, path: string, id: string) => {
+        const copy = (path === "/p/" ? pageIds : fileIds).get(id);
+        return copy ? path + copy : link;
+    });
+}
+
 export async function syncLinks(db: Db, pageId: string, text: string, isNew: boolean) {
     if (!isNew) await db.query("DELETE FROM page_links WHERE source_id=$1", [pageId]);
     if (!text.includes("/p/")) return;

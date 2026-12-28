@@ -6,7 +6,7 @@
  * Everything here is pure. Every function accepts any string, including empty or hostile
  * input, and never throws. Stemming is a recall tool with known gaps (see the tests), not a morphological analyzer.
  */
-import { plainColors } from "../content/colors.js";
+import { plainTags } from "../content/inline-tags.js";
 import { plainImages } from "../content/images.js";
 
 // ---------------------------------------------------------------------------
@@ -439,7 +439,7 @@ export function markdownToPlain(markdown: string): string {
     const src = typeof markdown === "string" ? markdown : "";
     // Links and tags are handled by linear scans: the regular expressions for them rescan the rest of the text at
     // every "[" or "<", which is quadratic on hostile input (a 100 KB page of "[" took seconds).
-    const text = dropTags(replaceLinks(plainColors(plainImages(dropFenceBodies(src))).replace(CALLOUT_MARKER_RE, "").replace(/```[^\n]*/g, " ")))
+    const text = dropTags(replaceLinks(plainTags(plainImages(dropFenceBodies(src))).replace(CALLOUT_MARKER_RE, "").replace(/```[^\n]*/g, " ")))
         .replace(/^\s{0,3}#{1,6}\s+/gm, "")
         .replace(/^\s*>+\s?/gm, "")
         .replace(/^\s*(?:[-*+]|\d+[.)])\s+/gm, "")

@@ -1,6 +1,6 @@
-# Coloured text and merged cells
+# Coloured text, underline and merged cells
 
-A page keeps the colour of its text and its background, merged table cells, cell fills and line breaks inside a cell: in
+A page keeps the colour of its text and its background, underline, merged table cells, cell fills and line breaks inside a cell: in
 the stored Markdown, for agents, in the Word export and in pages imported from Confluence.
 
 ## Coloured text
@@ -18,6 +18,11 @@ Due <span style="color: red">**tomorrow**</span>, <span style="background-color:
 | The tag goes around each run of one colour, outside emphasis and links | One canonical form, so opening and saving a page changes nothing |
 | A colour given to a whole block goes to its text and to the blocks nested in it | Markdown has no place for the properties of a block |
 
+## Underline
+
+Underlined text is stored as `<u>text</u>`, by the same rules: a tag around each run, outside emphasis and links and inside
+the tag of a colour.
+
 ## Tables
 
 A table stays a Markdown table with pipes unless it has something pipes cannot hold: a merged cell, a cell with a fill, or
@@ -34,7 +39,7 @@ a line break inside a cell. Then it is stored as HTML.
 | Rule | Why |
 |---|---|
 | Each row on its own line, no blank line inside | A blank line ends HTML in Markdown; a row per line keeps version diffs readable |
-| Inline HTML in the cells (`strong`, `em`, `s`, `code`, `a`, `br`, `span` with a colour) | Markdown is not read inside HTML |
+| Inline HTML in the cells (`strong`, `em`, `u`, `s`, `code`, `a`, `br`, `span` with a colour) | Markdown is not read inside HTML |
 | `th` only for whole rows at the top and whole columns at the left, without cells merged down in those columns | The editor has no other header cells. The import turns them into bold text; written by hand, they become ordinary cells |
 | No row that merged cells cover whole | The editor would give such a row a cell of its own |
 
@@ -42,7 +47,7 @@ a line break inside a cell. Then it is stored as HTML.
 
 BlockNote reads both forms but writes neither. The editor (`web/src/editor/markdown.ts`) and the server's normalization
 (`server/src/markdown.ts`) write a document through `writeDocument` (`server/src/content/document.ts`), which adds what
-BlockNote leaves out: collapsible blocks, tables (`content/tables.ts`), colours (`content/colors.ts`) and
+BlockNote leaves out: collapsible blocks, tables (`content/tables.ts`), colours (`content/colors.ts`), underline (`content/inline-tags.ts`) and
 [image widths](image-size.md). A document without them is written as before.
 
 | Where | What |
@@ -51,9 +56,9 @@ BlockNote leaves out: collapsible blocks, tables (`content/tables.ts`), colours 
 | Read mode | A table with merged cells is not sorted in place. Its expanded view repeats the text of a merged cell in every row and column it covers, so sorting and search keep it. Copy and CSV give that text once, in its first position |
 | Search, section names and change marks | They read the text without the tags |
 | Links between pages | A link in an HTML cell counts as a link of the page |
-| Word export | Colours, fills and merged cells are kept |
+| Word export | Colours, underline, fills and merged cells are kept |
 | Print and PDF | Black on white, as every page |
 | Agents | `content_guide` documents both forms |
-| Confluence import | Text colours, `status` colours, cell fills and merged cells. Lists, nested tables and expands in a cell become lines of text. Grey header cells are the default look of Confluence and get no fill |
+| Confluence import | Text colours, underline, `status` colours, cell fills and merged cells. Lists, nested tables and expands in a cell become lines of text. Grey header cells are the default look of Confluence and get no fill |
 | Comments | They show no HTML, so an imported comment keeps neither |
 | Pasted tables | A table pasted from Excel, Word or Google still gets its merged cells split, and pasted text its colour removed |

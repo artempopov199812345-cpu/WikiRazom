@@ -7,9 +7,9 @@
  * colour becomes the nearest name, and one that is nearly black, white or grey becomes ordinary text.
  *
  * BlockNote reads this form but writes text without it, so the editor and the server's normalizer serialize through
- * withColorTags. Pure: the browser bundle uses it as well.
+ * withInlineTags. Pure: the browser bundle uses it as well.
  */
-import { type InlineNode, inlineNodes, mapInline, type MarkdownBlock, LINE_BREAK, plainText, splitLines } from "./model.js";
+import { type InlineNode, inlineNodes, mapInline, type MarkdownBlock, LINE_BREAK, plainText, runsOf, splitLines } from "./model.js";
 
 /** The editor's palette, in the order it is offered. */
 export const PALETTE = ["gray", "brown", "red", "orange", "yellow", "green", "blue", "purple", "pink"] as const;
@@ -114,30 +114,6 @@ export function plainColors(markdown: string): string {
     return markdown.replace(/<span style="[^"<>]*">|<\/span>/g, "");
 }
 
-type LexerToken = { type: string; raw: string };
-
-/** Text between two colour tags. A type, not an interface, so a lexer's open token type accepts it. */
-export type ColoredToken = LexerToken & { type: "colored"; colors: Colors; tokens: LexerToken[] };
-
-const SPAN_OPEN = /^<span(?:\s[^>]*)?>$/i;
-const SPAN_CLOSE = /^<\/span\s*>$/i;
-const STYLE_ATTRIBUTE = /\sstyle="([^"]*)"/i;
-
-/** Tokens of a Markdown lexer with each coloured run as one token: a lexer reports the two tags on their own. */
-export function groupColored<T extends LexerToken>(tokens: readonly T[]): (T | ColoredToken)[] {
-    const out: (T | ColoredToken)[] = [];
-    const open: ColoredToken[] = [];
-    const add = (token: T | ColoredToken): void => void (open.at(-1)?.tokens ?? out).push(token);
-    for (const token of tokens) {
-        const tag = token.type === "html" ? token.raw.trim() : "";
-        if (SPAN_OPEN.test(tag)) open.push({ type: "colored", raw: "", colors: cssColors(STYLE_ATTRIBUTE.exec(tag)?.[1]), tokens: [] });
-        else if (SPAN_CLOSE.test(tag) && open.length > 0) add(open.pop()!);
-        else add(token);
-    }
-    while (open.length > 0) add(open.pop()!);
-    return out;
-}
-
 /**
  * The document with the colours of whole blocks moved to their text, where the stored form has a place for them. As in the
  * editor, a block's colour covers the blocks nested in it.
@@ -184,56 +160,7 @@ export interface ColorRun {
  * other spaces alone have no text colour.
  */
 export function colorRuns(content: unknown): ColorRun[] {
-    const runs: ColorRun[] = [];
-    const add = (node: InlineNode, colors: Colors): void => {
-        const last = runs.at(-1);
-        if (last && sameColors(last.colors, colors)) last.nodes.push(node);
-        else runs.push({ colors, nodes: [node] });
-    };
-    for (const node of splitLines(content)) {
-        if (node.type === "link") {
-            for (const part of colorRuns(node.content)) add({ ...node, content: part.nodes }, part.colors);
-            continue;
-        }
-        const { textColor, backgroundColor: fill, code } = node.styles ?? {};
-        add(node, code || node.text === LINE_BREAK ? {} : colorsOf(isBlank([node]) ? undefined : textColor, fill));
-    }
-    return joinOverSpaces(runs);
-}
-
-/**
- * A serializer that keeps colours: the tags go around each coloured run as text of their own, which `serialize` writes as
- * it is. Text without colours passes through unchanged.
- */
-export function withColorTags<T extends MarkdownBlock>(serialize: (blocks: T[]) => string): (blocks: T[]) => string {
-    const tagged = (block: T): T => {
-        const own = mapInline(block, tagContent);
-        return block.children?.length ? { ...own, children: (block.children as T[]).map(tagged) } : own;
-    };
-    return (blocks) => serialize(blocks.map(tagged));
-}
-
-const EMPHASIS = ["bold", "italic", "strike"];
-
-/**
- * Emphasised text with the spaces at its edges as plain text: Markdown reads no marker that has a space on its inner side,
- * and a word coloured in the middle of bold text leaves such spaces on both sides of it.
- */
-function spacesApart(nodes: readonly InlineNode[]): InlineNode[] {
-    return nodes.flatMap((node) => {
-        if (typeof node.text !== "string") return [{ ...node, content: spacesApart(inlineNodes(node.content)) }];
-        if (node.styles?.code || !EMPHASIS.some((style) => node.styles?.[style])) return [node];
-        const plain = Object.fromEntries(Object.entries(node.styles ?? {}).filter(([style]) => !EMPHASIS.includes(style)));
-        const rest = node.text.trimStart();
-        const text = rest.trimEnd();
-        const before = node.text.slice(0, node.text.length - rest.length);
-        return [{ ...node, text: before, styles: plain }, { ...node, text }, { ...node, text: rest.slice(text.length), styles: plain }].filter((part) => part.text !== "");
-    });
-}
-
-function tagContent(content: unknown): unknown {
-    const runs = colorRuns(spacesApart(inlineNodes(content)));
-    if (!runs.some((run) => hasColor(run.colors))) return content;
-    const tag = (text: string): InlineNode => ({ type: "text", text, styles: {} });
-    return runs.flatMap(({ colors, nodes }) => (hasColor(colors) ? [tag(colorTag(colors)), ...nodes, tag(COLOR_END)] : nodes));
+    const colorsOfNode = ({ text, styles }: InlineNode): Colors =>
+        styles?.code || text === LINE_BREAK ? {} : colorsOf(isBlank([{ text }]) ? undefined : styles?.textColor, styles?.backgroundColor);
+    return joinOverSpaces(runsOf(splitLines(content), colorsOfNode, sameColors).map(({ value, nodes }) => ({ colors: value, nodes })));
 }

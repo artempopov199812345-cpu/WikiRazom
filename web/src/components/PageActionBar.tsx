@@ -5,6 +5,7 @@ import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import {
     IconArrowsMaximize,
     IconArrowsMove,
+    IconCopy,
     IconDots,
     IconDownload,
     IconGitPullRequest,
@@ -55,6 +56,7 @@ interface PageActionBarProps {
     onPropose: () => void;
     onVerify: () => void;
     onCreateChild: () => void;
+    onCopy: () => void;
     onMove: () => void;
     onInsertDiagram: () => void;
     onSettings: () => void;
@@ -192,6 +194,8 @@ export function PageActionBar(props: PageActionBarProps) {
                     <Menu.Item leftSection={<IconPlus size={16} />} onClick={props.onCreateChild}>
                         {ui("Нова підсторінка","New subpage")}</Menu.Item>
                 )}
+                <Menu.Item leftSection={<IconCopy size={16} />} onClick={props.onCopy}>
+                    {ui("Копіювати сторінку","Copy page")}</Menu.Item>
                 {canEdit && (
                     <Menu.Item leftSection={<IconArrowsMove size={16} />} onClick={props.onMove}>
                         {ui("Перемістити","Move")}</Menu.Item>

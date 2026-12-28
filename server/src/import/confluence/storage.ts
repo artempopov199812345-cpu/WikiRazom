@@ -8,6 +8,7 @@
 import { checklistBlock, codeFence, tableBlock } from "../../content/blocks.js";
 import { backgroundColor, COLOR_END, type Colors, colorTag, cssColors, hasColor, type PaletteColor } from "../../content/colors.js";
 import { type ImageTag, imageTag } from "../../content/images.js";
+import { UNDERLINE, UNDERLINE_END } from "../../content/inline-tags.js";
 import { tableHtml } from "../../content/tables.js";
 import { cellContent } from "./cells.js";
 import type { ImportLabels } from "./labels.js";
@@ -259,6 +260,9 @@ class Renderer implements StorageRenderer {
             case "del":
             case "strike":
                 return wrap("~~", inner());
+            case "u":
+            case "ins":
+                return this.ctx.withoutHtml ? inner() : wrap(UNDERLINE, inner(), UNDERLINE_END);
             case "code":
             case "tt":
                 return inlineCode(textOf(node));
