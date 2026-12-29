@@ -1,6 +1,7 @@
 /** Page templates: who sees and changes them, what a page made from one gets, and that their files need no other page. */
 import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { fileIdsIn } from "../src/page-links.js";
 import { createSession, hashPassword } from "../src/auth.js";
 import type { PageDto, Services, SpaceDto } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
@@ -56,6 +57,29 @@ afterAll(async () => {
 });
 
 describe("page templates", () => {
+    it("does not publish an attachment mentioned only in an example on the sample page", async () => {
+        const { sample, fileUrl } = await pageWithFile();
+        await svc.setGrant(admin, { resourceType: "page", resourceId: sample.id, principalType: "user", principalId: editor.id, level: "none" });
+        const contentMd = [fileUrl, "`[inline](" + fileUrl + ")`", "~~~text\nGET " + fileUrl + "\n![example](" + fileUrl + ")\n~~~"].join("\n\n");
+        const saved = await svc.updatePage(admin, sample.id, { baseVersion: sample.version, contentMd });
+        const template = await svc.createTemplate(admin, { pageId: sample.id, name: "API" });
+        const made = await svc.createPage(editor, { spaceId: space.id, title: "API", templateId: template.id });
+        expect(await svc.listAttachments(editor, made.id)).toEqual([]);
+        expect(made.contentMd).toBe(saved.contentMd);
+    });
+
+    it("recognizes displayed attachments in Markdown, sized images and HTML tables", () => {
+        const text = [
+            "[file](/api/attachments/a?download=1) ![image](/api/attachments/b)",
+            '<img alt="scheme" src="/api/attachments/c" width="300">',
+            '<table><tr><td><a href="/api/attachments/d">doc</a></td></tr></table>',
+            "[external](https://example.org/api/attachments/e)",
+            "    [code](/api/attachments/f)",
+            "<!-- <img alt=\"example\" src=\"/api/attachments/g\"> -->",
+        ].join("\n\n");
+        expect(fileIdsIn(text)).toEqual(new Set(["a", "b", "c", "d"]));
+    });
+
     it("gives a new page the text of the template, as the page of its author", async () => {
         const template = await svc.createTemplate(owner, { spaceId: space.id, pageId: (await page()).id, name: " Протокол\nзустрічі ", description: "Для нарад" });
         expect(template).toMatchObject({ name: "Протокол зустрічі", description: "Для нарад", spaceId: space.id, canManage: true, updatedBy: { name: "Власник" } });

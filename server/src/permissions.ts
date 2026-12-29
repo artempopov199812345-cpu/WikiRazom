@@ -228,6 +228,15 @@ export async function loadPrincipals(db: Db, actor: Actor): Promise<Principals> 
     return principalsOf(db, await accessCache(db), actor);
 }
 
+/** Перше явне правило на шляху від сторінки до простору. */
+export function explicitLevel(path: readonly string[], byResource: ReadonlyMap<string, GrantRow[]>, p: Principals): Level | undefined {
+    for (const id of path) {
+        const level = decide(byResource.get(id), p);
+        if (level !== undefined) return level;
+    }
+    return undefined;
+}
+
 /** Decide a node from its grants; undefined = no grant matches, keep walking up. */
 function decide(grants: GrantRow[] | undefined, p: Principals): Level | undefined {
     if (!grants?.length) return undefined;

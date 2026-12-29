@@ -28,7 +28,7 @@ import { IN_PROCESS_MAX_CHARS, lineDiffAsync, mergeResultAsync, type MergeResult
 import { countChangedLines, proposalLines } from "./proposal-stats.js";
 import { runSearch } from "./search/run.js";
 import { scheduleIndex, startSearchIndexer } from "./search/indexer.js";
-import { computeLevels, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceAccessWithTrash, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
+import { computeLevels, explicitLevel, type GrantRow as AccessGrant, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceAccessWithTrash, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
 import { DEFAULT_PAGE, decodeCursor, MAX_PAGE } from "./cursor.js";
 import { EXCERPT_SOURCE_CHARS, excerptOf } from "./discovery.js";
 import { type NoticePage, type Notices, wikiNotices } from "./notifications.js";
@@ -952,8 +952,8 @@ async function readableBranch(s: Scope, root: PageRow): Promise<string[]> {
  * behind: giving them takes an admin. The copier keeps the level of the new place on every copy with a denial.
  */
 async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>, sourcePath: readonly string[], place: NewPagePlace): Promise<void> {
-    const grants = await t.query<{ resource_id: string; principal_type: PrincipalKind; principal_id: string; level: Level }>(
-        "SELECT resource_id, principal_type, principal_id, level FROM grants WHERE resource_id = ANY($1::text[])",
+    const grants = await t.query<AccessGrant>(
+        "SELECT resource_type, resource_id, principal_type, principal_id, level FROM grants WHERE resource_id = ANY($1::text[])",
         [[...pageIds.keys(), ...sourcePath, ...place.path]],
     );
     const rootId = sourcePath[0];
@@ -970,9 +970,27 @@ async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>
             if (!nearest.has(principal)) nearest.set(principal, grant);
         }
     }
-    // A denial from above both places holds in the new one, unless a page on the way there gives anyone access.
-    const isReopened = grants.some((grant) => grant.level !== "none" && place.path.includes(grant.resource_id) && !sourcePath.includes(grant.resource_id));
-    denials.set(rootId, [...nearest.values()].filter((grant) => isReopened || !place.path.includes(grant.resource_id)));
+    const denied = [...nearest.values()].filter((grant) => grant.level === "none");
+    const shared = denied.filter((grant) => place.path.includes(grant.resource_id));
+    const own = denied.filter((grant) => !place.path.includes(grant.resource_id));
+    if (shared.length) {
+        const extra = grants.filter((g) => g.level !== "none" && place.path.includes(g.resource_id) && !sourcePath.includes(g.resource_id));
+        // Групові правила мають діяти і після зміни складу груп. Не фіксуємо список їхніх учасників у копії.
+        const groups = extra.filter((g) => g.principal_type === "group");
+        for (const group of groups) {
+            const previous = nearest.get("group:" + group.principal_id);
+            for (const rule of shared) {
+                // Повторний дозвіл команді, що вже має ближче правило на джерелі, нічого не відкриває.
+                if (rule.principal_type === "group" && previous && previous.level !== "none"
+                    && sourcePath.indexOf(previous.resource_id) < sourcePath.indexOf(rule.resource_id)) continue;
+                const everyone = rule.principal_type === "group" && rule.principal_id === "everyone";
+                own.push(everyone ? { ...group, level: "none" } : rule);
+            }
+        }
+        own.push(...await reopenedDenials(t, grants, sourcePath, place.path, extra));
+    }
+    const unique = new Map(own.map((g) => [g.principal_type + ":" + g.principal_id, g]));
+    denials.set(rootId, [...unique.values()]);
 
     // A workspace admin needs no grant, and must not keep the admin level on the page after losing that role.
     const copierLevel = a.type === "user" && a.isAdmin ? "edit" : place.level;
@@ -983,6 +1001,31 @@ async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>
             await t.query("INSERT INTO grants (id, resource_type, resource_id, principal_type, principal_id, level) VALUES ($1, 'page', $2, $3, $4, $5)", [newId(), pageIds.get(pageId), grant.principal_type, grant.principal_id, grant.level]);
         }
     }
+}
+
+async function reopenedDenials(t: Db, grants: AccessGrant[], source: readonly string[], destination: readonly string[], extra: AccessGrant[]): Promise<AccessGrant[]> {
+    // Для персонального дозволу порівнюємо права саме цього отримувача, включно з його групами.
+    const candidates = new Map<string, Principals>();
+    for (const { principal_type: type, principal_id: id } of extra) {
+        if (type !== "group") candidates.set(type + ":" + id, { direct: { type, id }, groups: new Set(type === "user" ? ["everyone"] : []) });
+    }
+    if (!candidates.size) return [];
+    const byResource = new Map<string, AccessGrant[]>();
+    for (const g of grants) {
+        const list = byResource.get(g.resource_id) ?? [];
+        list.push(g);
+        byResource.set(g.resource_id, list);
+    }
+    const memberships = await t.query<{ member_type: string; member_id: string; group_id: string }>(
+        "SELECT member_type, member_id, group_id FROM group_members WHERE member_id = ANY($1::text[])",
+        [[...candidates.values()].map((p) => p.direct.id)]);
+    for (const m of memberships) candidates.get(m.member_type + ":" + m.member_id)?.groups.add(m.group_id);
+    const result: AccessGrant[] = [];
+    for (const p of candidates.values()) {
+        if (explicitLevel(source, byResource, p) !== "none" || explicitLevel(destination, byResource, p) === "none") continue;
+        result.push({ resource_type: "page", resource_id: source[0], principal_type: p.direct.type, principal_id: p.direct.id, level: "none" });
+    }
+    return result;
 }
 
 /** The actor must be admin on every page of a branch that goes to the trash or comes back, not only on its root. */
@@ -2108,7 +2151,7 @@ function pageServices(db: Db, notices: Notices): Part<
                 const template = i.templateId === undefined ? null : await templateRow(t, i.templateId);
                 if (template?.space_id && template.space_id !== spaceId) throw notFound(NO_TEMPLATE);
                 const text = i.contentMd === undefined && template ? template.content_md : page.contentMd;
-                const shown = fileIdsIn(text);
+                const shown = template?.files.length ? fileIdsIn(text) : new Set<string>();
                 const files = (template?.files ?? []).filter((file) => shown.has(file.id));
                 const fileIds = new Map(files.map((file) => [file.id, newId()]));
                 const created = { ...page, contentMd: relinkCopy(text, new Map(template ? [[template.id, page.id]] : []), fileIds) };

@@ -52,6 +52,41 @@ afterAll(async () => {
 });
 
 describe("copyPage", () => {
+    it("keeps the team grant and blocks a new guest group including future members", async () => {
+        const section = await page("Команда");
+        const original = await page("Нотатки", section);
+        const destination = await page("Розділ", section);
+        const colleague = await person("Колега");
+        const guest = await person("Гість");
+        const team = await svc.createGroup(admin, { name: `Команда ${++seq}` });
+        const guests = await svc.createGroup(admin, { name: `Гості ${++seq}` });
+        await svc.setGroupMembers(admin, team.id, [{ type: "user", id: colleague.id }]);
+        await svc.setGrant(admin, { resourceType: "space", resourceId: source.id, principalType: "group", principalId: "everyone", level: "none" });
+        for (const resourceId of [section.id, destination.id]) {
+            await svc.setGrant(admin, { resourceType: "page", resourceId, principalType: "group", principalId: team.id, level: "edit" });
+        }
+        await svc.setGrant(admin, { resourceType: "page", resourceId: destination.id, principalType: "group", principalId: guests.id, level: "read" });
+        const copy = await svc.copyPage(admin, original.id, { spaceId: source.id, parentId: destination.id });
+        await svc.setGroupMembers(admin, guests.id, [{ type: "user", id: guest.id }]);
+        expect((await svc.getPage(guest, destination.id)).level).toBe("read");
+        await expect(svc.getPage(guest, copy.id)).rejects.toMatchObject({ status: 404 });
+        expect((await svc.getPage(colleague, copy.id)).level).toBe("edit");
+    });
+
+    it("keeps inherited access for a colleague when the destination grants another user read", async () => {
+        const section = await page("Команда");
+        const original = await page("Нотатки", section);
+        const destination = await page("Публічний розділ", section);
+        const colleague = await person("Колега");
+        const guest = await person("Гість");
+        await svc.setGrant(admin, { resourceType: "space", resourceId: source.id, principalType: "group", principalId: "everyone", level: "none" });
+        await grant("page", section.id, colleague, "edit");
+        await grant("page", destination.id, guest, "read");
+        const copy = await svc.copyPage(admin, original.id, { spaceId: source.id, parentId: destination.id });
+        await expect(svc.getPage(guest, copy.id)).rejects.toMatchObject({ status: 404 });
+        expect((await svc.getPage(colleague, copy.id)).level).toBe("edit");
+    });
+
     it("copies the text and the look of a page as the first version of a page of the copier", async () => {
         const original = await svc.createPage(admin, { spaceId: source.id, title: "Регламент", contentMd: "Текст", tags: ["hr"], reviewIntervalDays: 30, icon: "📘", cover: "mint", status: "draft" });
         await svc.verifyPage(admin, original.id, { baseVersion: 1 });
