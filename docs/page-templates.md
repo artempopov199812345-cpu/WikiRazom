@@ -10,6 +10,8 @@ A template is the text of a sample page, offered when someone creates a page.
 
 - **Make one:** open the sample page, then "Save as template" in its menu. The same dialog replaces the text of a template
   that exists; to change a template, make a page from it, edit the page and save it in its place.
+  A template is read by the rules above, not by those of the sample page: the dialog warns when the page, or one above it, is
+  closed to someone.
 - **Use one:** choose it in "New page". The page gets the text and becomes an ordinary page: a later change of the template
   does not reach it. Links of the sample to its own sections lead to those of the new page.
 - **Manage them:** "Page templates" among the tools of the space page changes names and descriptions and deletes templates.

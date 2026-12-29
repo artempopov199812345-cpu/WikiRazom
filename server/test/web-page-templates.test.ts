@@ -33,6 +33,8 @@ const template = (id: string, extra: Partial<TemplateDto> = {}): TemplateDto => 
 const originalFetch = globalThis.fetch;
 let templates: TemplateDto[];
 let sent: { method: string; path: string; body: unknown }[];
+/** Levels given on a space or a page, by its id. */
+let grants: Record<string, string[]>;
 let container: HTMLDivElement;
 let root: Root;
 
@@ -67,15 +69,17 @@ async function show(element: ReactElement): Promise<void> {
     await act(async () => root.render(createElement(MantineProvider, { env: "test" }, createElement(SpaceProvider, null, createElement(RouterProvider, { router })))));
     await settle();
 }
-const page = { id: "p", spaceId: "s1", title: "Зразок" } as PageDto;
+const page = { id: "p", spaceId: "s1", title: "Зразок", breadcrumbs: [{ id: "above", title: "Розділ" }] } as PageDto;
 const onClose = () => {};
 
 beforeEach(() => {
     me.isAdmin = false;
     templates = [template("a"), template("w", { spaceId: null, canManage: false })];
     sent = [];
+    grants = {};
     globalThis.fetch = (async (input: string, init?: RequestInit) => {
-        const path = new URL(input, "https://wiki.example").pathname.replace(/^\/api/, "");
+        const { pathname, searchParams } = new URL(input, "https://wiki.example");
+        const path = pathname.replace(/^\/api/, "");
         const method = init?.method ?? "GET";
         const reply = (body: unknown, status = 200) => new Response(status === 204 ? null : JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
         if (method !== "GET") {
@@ -86,6 +90,7 @@ beforeEach(() => {
             }
             return reply({ id: "new" }, 201);
         }
+        if (path === "/grants" && grants[searchParams.get("resourceId")!]) return reply(grants[searchParams.get("resourceId")!].map((level) => ({ level })));
         return path === "/spaces/s1/templates" ? reply(templates) : reply({ error: { code: "not_found", message: "Немає" } }, 404);
     }) as unknown as typeof fetch;
     container = document.createElement("div");
@@ -147,6 +152,25 @@ describe("SaveTemplateModal", () => {
         expect(document.body.textContent).toContain("Текст і зображення побачать усі користувачі вікі");
         await submit();
         expect(sent).toMatchObject([{ body: { spaceId: null } }]);
+    });
+
+    it("warns that a page closed to someone will be open in the template", async () => {
+        const warns = () => document.body.textContent!.includes("Ця сторінка закрита для частини людей");
+        const seen = async (levels: typeof grants) => {
+            grants = levels;
+            await show(createElement(SaveTemplateModal, { opened: false, onClose, page }));
+            await open();
+            return warns();
+        };
+        expect(await seen({ s1: ["read"], above: ["edit"], p: ["read"] })).toBe(false);
+        expect(await seen({ p: ["read", "none"] })).toBe(true);
+        expect(await seen({ above: ["none"], p: [] })).toBe(true);
+        me.isAdmin = true;
+        expect(await seen({ s1: ["none"], above: [], p: [] })).toBe(false); // who cannot read the space sees no templates of it
+        await choose("Куди зберегти", "Новий шаблон для всієї вікі");
+        expect(warns()).toBe(true);
+        await submit();
+        expect(sent).toHaveLength(1);
     });
 });
 
