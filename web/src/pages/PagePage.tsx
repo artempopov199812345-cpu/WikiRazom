@@ -39,7 +39,7 @@ import { FocusModeHint } from "../components/page/FocusModeHint";
 import { useFocusMode } from "../hooks/useFocusMode";
 import { CommentsPanel } from "../components/page/comments/CommentsPanel";
 import { useCommentQuote } from "../components/page/comments/useCommentQuote";
-import { EMPTY_COMMENT_DRAFT, type CommentDraft } from "../components/page/comments/commentDraft";
+import { EMPTY_COMMENT_DRAFT, type CardDrafts, type CommentDraft } from "../components/page/comments/commentDraft";
 import { PermissionsDrawer } from "../components/PermissionsDrawer";
 import { RichEditor } from "../components/RichEditor";
 import { useSpaceContext, type TreeCache } from "../components/SpaceContext";
@@ -127,6 +127,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     // The unsent comment lives here, not in the composer: the drawer below 1200px unmounts its content on close, and the
     // rail composer unmounts when the page leaves view mode. Like the rest of this screen, it resets when the page changes.
     const [commentDraft, setCommentDraft] = useState<CommentDraft>(EMPTY_COMMENT_DRAFT);
+    const [cardDrafts, setCardDrafts] = useState<CardDrafts>({});
     // The quote a selection in the article put into the composer. Like the draft, it survives closing the drawer; leaving the
     // reading view clears it (useCommentQuote).
     const [commentAnchor, setCommentAnchor] = useCommentQuote(mode === "view");
@@ -564,9 +565,12 @@ function PageScreen({ pageId }: { pageId: string }) {
                             pageId={page.id}
                             canComment={canComment}
                             canModerate={canEdit}
+                            canRemoveAny={isPageAdmin}
                             comments={comments}
                             draft={commentDraft}
                             onDraftChange={setCommentDraft}
+                            cardDrafts={cardDrafts}
+                            onCardDraftsChange={setCardDrafts}
                             total={commentCount}
                             composerRef={railComposerRef}
                             className="page-rail-comments"
@@ -604,9 +608,12 @@ function PageScreen({ pageId }: { pageId: string }) {
                         pageId={page.id}
                         canComment={canComment}
                         canModerate={canEdit}
+                        canRemoveAny={isPageAdmin}
                         comments={comments}
                         draft={commentDraft}
                         onDraftChange={setCommentDraft}
+                        cardDrafts={cardDrafts}
+                        onCardDraftsChange={setCardDrafts}
                         total={commentCount}
                         showHeading={false}
                         composerRef={drawerComposerRef}

@@ -1,5 +1,6 @@
 import { useCallback, useLayoutEffect, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type RefObject, type Ref } from "react";
 import { filterSuggestionItems, type BlockNoteEditor } from "@blocknote/core";
+import type { SuggestionMenuOptions } from "@blocknote/core/extensions";
 import { syntaxHighlighter } from "@blocknote/code-block";
 import { createPortal } from "react-dom";
 import { Modal, useComputedColorScheme } from "@mantine/core";
@@ -17,6 +18,7 @@ import "@blocknote/mantine/blocknoteStyles.css";
 import { api, type DiagramDto } from "../api";
 import { hasUnrepresentableNesting } from "../blockFlatten";
 import { diagramHref, escapeLinkLabel, studioDiagramId } from "../diagrams";
+import { loadPeople, matchPeople, mentionedPerson, personHref } from "../mentions";
 import { notifyError } from "../notify";
 import { AiWriteMenu } from "../ai";
 import { useAiFeature } from "../settings/SettingsProvider";
@@ -38,6 +40,17 @@ import { ReadModeEnhancements } from "../editor/readmode/ReadModeEnhancements";
 import { singleParagraphCells } from "../editor/mergedCells";
 import { createPasteHandler, type TablePasteOffer } from "../editor/paste/handler";
 import { TablePasteChartPrompt } from "../editor/paste/TablePasteChartPrompt";
+
+/** A click on a link while editing opens it in a new tab; a mention leads nowhere. */
+function openLink(event: MouseEvent): void {
+    const link = event.target instanceof Element ? event.target.closest("a") : null;
+    if (link && !mentionedPerson(link.getAttribute("href"))) window.open(link.href, link.target);
+}
+
+/** "@" starts a mention at the start of a text and after a space or bracket, not inside an email address. */
+function startsMention({ selection: { $from } }: Parameters<NonNullable<SuggestionMenuOptions["shouldOpen"]>>[0]): boolean {
+    return !$from.parent.type.spec.code && /(?:^|[\s(])$/.test($from.parent.textBetween(0, $from.parentOffset));
+}
 
 export interface RichEditorHandle {
     /** Serializes the current document to Markdown (lossy for unsupported blocks). */
@@ -117,6 +130,7 @@ export function BlockEditor({
             extensions: [syntaxHighlighter, singleParagraphCells],
             // Merged and filled cells, in the menus of the table: the stored HTML form of a table holds both.
             tables: { splitCells: true, cellBackgroundColor: true },
+            links: { onClick: openLink },
             // Paste of Google Docs, Sheets, Word, Excel and LibreOffice content, and of tab-separated text (see editor/paste).
             pasteHandler: createPasteHandler({ pageId: uploadPageId, onTable: setTablePaste }),
         },
@@ -291,6 +305,15 @@ export function BlockEditor({
     );
     const getSlashItems = useCallback(async (query: string) => filterSuggestionItems(slashItems, query), [slashItems]);
 
+    const getPeople = useCallback(
+        async (query: string) =>
+            matchPeople(await loadPeople().catch(() => []), query).map(({ id, name }) => ({
+                title: name,
+                onItemClick: () => editor.insertInlineContent([{ type: "link", href: personHref(id), content: `@${name}` }, " "]),
+            })),
+        [editor],
+    );
+
     const pickDiagram = (diagram: DiagramDto) => {
         const [paragraph] = fromMarkdown(editor, `[Схема: ${escapeLinkLabel(diagram.name)}](${diagramHref(diagram.id)})`);
         const cursor = cursorBlock(editor);
@@ -346,6 +369,7 @@ export function BlockEditor({
             )}
             <BlockNoteView editor={editor} editable={editable && !locked} theme={scheme === "dark" ? "dark" : "light"} className="page-bn" slashMenu={false} sideMenu={false}>
                 {editable && <SuggestionMenuController triggerCharacter="/" getItems={getSlashItems} />}
+                {editable && <SuggestionMenuController triggerCharacter="@" getItems={getPeople} shouldOpen={startsMention} />}
                 {editable && <SideMenuController floatingUIOptions={SIDE_MENU_OPTIONS} />}
             </BlockNoteView>
             {editable && <EditorStatusBar stats={stats} savedAt={savedAt} draftFailed={draftFailed} />}

@@ -41,6 +41,12 @@ describe("wordExport", () => {
         expect(xml).not.toContain("&lt;u");
     });
 
+    it("writes a mention as a name, not as a link", async () => {
+        const xml = await documentXml("Питання до [@Олена Коваль](/u/u1)");
+        expect(run(xml, "@Олена Коваль")).not.toBe("");
+        expect(xml).not.toContain("<w:hyperlink");
+    });
+
     it("draws an image at its width, one without a width at its own size, and never enlarges one", async () => {
         const image = (width: number): string => `<img alt="Схема" src="/api/attachments/1" width="${width}">`;
         const xml = await documentXml([image(100), "![Схема](/api/attachments/1)", image(900)].join("\n\n"));

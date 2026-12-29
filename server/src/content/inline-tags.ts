@@ -8,6 +8,7 @@
  * withInlineTags. Pure: the browser bundle uses it as well.
  */
 import { COLOR_END, type Colors, colorRuns, colorTag, cssColors, hasColor, plainColors } from "./colors.js";
+import { storedTags } from "./literal-tags.js";
 import { type InlineNode, inlineNodes, LINE_BREAK, mapInline, type MarkdownBlock, runsOf } from "./model.js";
 
 export const UNDERLINE = "<u>";
@@ -28,7 +29,7 @@ export function withInlineTags<T extends MarkdownBlock>(serialize: (blocks: T[])
 }
 
 function tagContent(content: unknown): unknown {
-    const nodes = withoutLeadingSpace(spacesApart(inlineNodes(content)));
+    const nodes = withoutLeadingSpace(spacesApart(storedTags(inlineNodes(content))));
     const runs = colorRuns(nodes).map(({ colors, nodes: colored }) => ({ colors, parts: runsOf(colored, isUnderlined, Object.is) }));
     if (!runs.some(({ colors, parts }) => hasColor(colors) || parts.some((part) => part.value))) return nodes;
     return runs.flatMap(({ colors, parts }) => {

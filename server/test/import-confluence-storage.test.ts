@@ -372,6 +372,8 @@ describe("links, files and people", () => {
     it("writes a mention as the person's name, or reports an unknown person", () => {
         const result = convert('<p><ac:link><ri:user ri:userkey="u1"/></ac:link>, <ac:link><ri:user ri:username="ghost"/></ac:link></p>');
         expect(result.markdown).toBe("Олена Тест, ghost");
+        const known = md('<p><ac:link><ri:user ri:userkey="u1"/></ac:link>, <ac:link><ri:user ri:username="ghost"/></ac:link></p>', { userId: (ref) => (ref.userKey === "u1" ? "w1" : undefined) });
+        expect(known).toBe("[@Олена Тест](/u/w1), ghost");
         expect(result.warnings).toEqual([{ code: "user-unknown", detail: "ghost" }]);
     });
 

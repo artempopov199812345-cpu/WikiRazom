@@ -207,6 +207,10 @@ CREATE TABLE IF NOT EXISTS comments (
 -- is NULL when an agent quotes text without naming a block.
 ALTER TABLE comments ADD COLUMN IF NOT EXISTS anchor_block_id TEXT;
 ALTER TABLE comments ADD COLUMN IF NOT EXISTS anchor_quote TEXT;
+-- A reply names the comment that starts its thread, never another reply. edited_at is NULL while the text is the original.
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_id TEXT REFERENCES comments(id) ON DELETE CASCADE;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS comments_parent_idx ON comments(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id BIGSERIAL PRIMARY KEY,

@@ -1,5 +1,6 @@
 import { useEffect, type RefObject } from "react";
 import { useNavigate } from "react-router-dom";
+import { mentionedPerson } from "../../mentions";
 import { appRoute } from "./links";
 
 /**
@@ -15,9 +16,11 @@ export function useInternalLinks(rootRef: RefObject<HTMLDivElement | null>, enab
         if (!enabled || !root) return;
 
         const onClick = (event: MouseEvent) => {
-            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
             if (!(link instanceof HTMLAnchorElement) || !root.contains(link) || link.hasAttribute("download")) return;
+            // A mention names a person and leads nowhere.
+            if (mentionedPerson(link.getAttribute("href"))) return event.preventDefault();
+            if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             const route = appRoute(link.getAttribute("href"));
             if (!route) return;
 

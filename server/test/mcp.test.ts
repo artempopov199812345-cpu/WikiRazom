@@ -217,6 +217,18 @@ describe("tools", () => {
         expect(body).toContain(sp.key);
     });
 
+    it("replies in a thread and shows it", async () => {
+        const sp = await space();
+        const ag = await makeAgent({ maxLevel: "comment", spaceIds: [sp.id] });
+        await grantAgent("space", sp.id, ag.agentId, "comment");
+        const page = await svc.createPage(admin, { spaceId: sp.id, title: "Сторінка", contentMd: "Текст" });
+        const first = await svc.addComment(admin, page.id, "Питання");
+        const client = await connect(ag.token);
+        const added = await client.callTool({ name: "add_comment", arguments: { pageId: page.id, body: "Відповідь", replyTo: first.id } });
+        expect(added.isError).toBeFalsy();
+        expect(textOf(await client.callTool({ name: "list_comments", arguments: { pageId: page.id } }))).toContain(`відповідь у гілці ${first.id}`);
+    });
+
     it("shows the templates of a space and makes a page from one", async () => {
         const sp = await space();
         const ag = await makeAgent({ maxLevel: "edit", spaceIds: [sp.id] });

@@ -58,10 +58,10 @@ export type {
 };
 
 /**
- * A comment as the page shows it. The anchor came with inline comments: a server that predates it omits the field, so the
- * web type keeps it optional and the reader falls back to a plain comment.
+ * A comment as the page shows it. Anchors, threads and edits came later: a server that predates them omits the fields, so the
+ * web type keeps them optional and the reader falls back to a plain comment.
  */
-export type CommentDto = Omit<ServerCommentDto, "anchor"> & { anchor?: CommentAnchor | null };
+export type CommentDto = Omit<ServerCommentDto, "anchor" | "parentId" | "editedAt"> & Partial<Pick<ServerCommentDto, "anchor" | "parentId" | "editedAt">>;
 
 /**
  * A proposal in a list. A server that predates the line counts omits them, so the web type keeps them optional and the
@@ -413,6 +413,9 @@ export const api = {
     // The anchor is sent only when there is one, so a plain comment sends the same body as before.
     addComment: (pageId: string, body: string, anchor?: CommentAnchor) =>
         post<CommentDto>(`/pages/${encodeURIComponent(pageId)}/comments`, anchor ? { body, anchor } : { body }),
+    replyToComment: (pageId: string, parentId: string, body: string) => post<CommentDto>(`/pages/${encodeURIComponent(pageId)}/comments`, { body, parentId }),
+    updateComment: (commentId: string, body: string) => patch<CommentDto>(`/comments/${encodeURIComponent(commentId)}`, { body }),
+    deleteComment: (commentId: string) => del(`/comments/${encodeURIComponent(commentId)}`),
     resolveComment: (commentId: string, resolved: boolean) => patch<CommentDto>(`/comments/${encodeURIComponent(commentId)}`, { resolved }),
 
     // ---- proposals

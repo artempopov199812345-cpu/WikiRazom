@@ -101,7 +101,7 @@ jsdom) and turned into Markdown, then passed through `normalizeMarkdown` so the 
 | `ac:task-list` | `- [ ]` / `- [x]` checklist |
 | `ac:link` + `ri:page` | `[title](/p/<id>)` when the target is imported; otherwise a link to the original Confluence URL and a warning |
 | `ac:link` + `ri:attachment` | `[file](/api/attachments/<id>)` |
-| `ac:link` + `ri:user` | The user's display name as text |
+| `ac:link` + `ri:user` | A mention of the person; without an account in the wiki, their display name as text |
 | `ac:link` + `ri:url`, `a href` | `[text](url)` |
 | `ac:image` + `ri:attachment` / `ri:url` | `![alt](/api/attachments/<id>)` / `![alt](url)`; one that was resized keeps its width as [`<img … width>`](image-size.md). Confluence often stores a height alone: the width then follows from the pixel size of the file, and stays unset when the file is not in the wiki |
 | `ac:emoticon` | Emoji |
@@ -340,11 +340,11 @@ counted as `signature-unreadable`, and so is one with a signing time the import 
 
 Every comment of a live page is read on each run (a new comment does not change the page's version) and the ones not
 imported before are added, oldest first, by their authors and at their times (`attribution.ts`), resolved when they were
-resolved in Confluence. An inline comment is anchored on the text it was made on. The wiki has no threads: a reply follows
-the comments before it, on the same text as the comment it answers. A comment whose author has no account is written by
+resolved in Confluence. An inline comment is anchored on the text it was made on. A reply joins
+the thread of the comment it answers, one imported before the wiki had threads included. A comment whose author has no account is written by
 the admin with "Author in Confluence: name" at the top. A comment the wiki refuses (comments switched off, say) is
 reported as `comment-skipped` and tried again next run; a comment changed or deleted in Confluence after its import is
-left as it is. Mapping kind `comment`.
+left as it is, and one deleted in the wiki is not added again. Mapping kind `comment`.
 
 Not imported, by decision: page history (Confluence keeps it, and each page links to its original), likes, watches (with
 subscriptions, later), drafts, blog posts, personal spaces, templates, profile pictures.

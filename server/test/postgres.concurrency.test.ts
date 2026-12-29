@@ -162,6 +162,28 @@ describe.skipIf(skip)("PostgreSQL concurrency", () => {
         expect(await sessions()).toBe(1);
     });
 
+    it("loses no reply to a comment its author deletes at the same time", async () => {
+        const other = { type: "user", id: newId(), name: "Інший", email: "reply-race@test.local", isAdmin: false } satisfies Actor;
+        await db.query("INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, 'x')", [other.id, other.email, other.name]);
+        const author = { ...other, id: newId(), email: "author-race@test.local" };
+        await db.query("INSERT INTO users (id, email, name, password_hash) VALUES ($1, $2, $3, 'x')", [author.id, author.email, author.name]);
+        const space = await svc.createSpace(admin, { key: "REPLYRACE", name: "Відповіді" });
+        await svc.setGrant(admin, { resourceType: "space", resourceId: space.id, principalType: "group", principalId: "everyone", level: "comment" });
+        const page = await svc.createPage(admin, { spaceId: space.id, title: "Гонка", contentMd: "" });
+        for (let round = 0; round < 15; round++) {
+            const first = await svc.addComment(author, page.id, "Питання");
+            const own = await svc.addComment(author, page.id, "Доповнення", null, first.id);
+            const [deleted, ...replied] = await Promise.allSettled([svc.deleteComment(author, first.id), svc.addComment(other, page.id, "Так", null, first.id), svc.addComment(other, page.id, "Ні", null, own.id)]);
+            const left = (await svc.listComments(admin, page.id)).filter((c) => c.id === first.id || c.parentId === first.id);
+            const outcomes = [deleted, ...replied].map((r) => (r.status === "fulfilled" ? "ok" : (r.reason as { status?: number }).status));
+            if (deleted.status === "fulfilled") expect([outcomes, left.length]).toEqual([["ok", 404, 404], 0]);
+            else {
+                expect(outcomes[0]).toBe(409);
+                expect(left).toHaveLength(2 + replied.filter((r) => r.status === "fulfilled").length);
+            }
+        }
+    });
+
     it("refuses to move a page under its own descendant, also when two moves race (F6)", async () => {
         const sp = await svc.createSpace(admin, { key: "race6", name: "Дерево" });
         const a = await svc.createPage(admin, { spaceId: sp.id, title: "A", contentMd: "a" });

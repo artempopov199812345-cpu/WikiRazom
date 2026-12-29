@@ -182,7 +182,8 @@ function revisionLine(r: RevisionDto): string {
 
 function commentLine(c: CommentDto): string {
     const about = c.anchor ? ` · до «${oneLine(c.anchor.quote)}»` : "";
-    return `- ${when(c.createdAt)} · ${c.author.name}${c.resolved ? " [вирішено]" : ""}${about} (${c.id}): ${c.body}`;
+    const reply = c.parentId ? ` · відповідь у гілці ${c.parentId}` : "";
+    return `- ${when(c.createdAt)} · ${c.author.name}${c.editedAt ? " (змінено)" : ""}${reply}${c.resolved ? " [вирішено]" : ""}${about} (${c.id}): ${c.body}`;
 }
 
 // ---- server ------------------------------------------------------------------
@@ -536,13 +537,14 @@ function buildServer(ctx: McpContext, actor: Actor, toolKeys: Map<string, Readon
             input: () => ({
                 pageId: z.string().describe("id сторінки."),
                 body: z.string().min(1).max(5000).describe("Текст коментаря (Markdown дозволено)."),
+                replyTo: z.string().optional().describe("Необов'язково: id коментаря з list_comments, на який відповідаєте. Без quote."),
                 quote: z.string().max(2000).optional().describe("Необов'язкова цитата з тексту сторінки, до якої прив'язати коментар (1-300 символів)."),
             }),
             annotations: PROPOSE,
         },
         async (args) => {
             // A quote without a block: the comment is anchored to the text, not to one block of the page.
-            const c = await svc.addComment(me, args.pageId, args.body, args.quote ? { blockId: null, quote: args.quote } : null);
+            const c = await svc.addComment(me, args.pageId, args.body, args.quote ? { blockId: null, quote: args.quote } : null, args.replyTo ?? null);
             const anchored = c.anchor ? " Прив'язано до цитати." : "";
             return `Коментар додано (id: ${c.id}) до сторінки ${args.pageId}.${anchored}`;
         },

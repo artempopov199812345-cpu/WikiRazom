@@ -253,6 +253,10 @@ export interface CommentDto {
     createdAt: string;
     /** Null for a comment without an inline anchor. */
     anchor: CommentAnchor | null;
+    /** The comment that starts the thread this one replies in; null for a comment that starts one. */
+    parentId: string | null;
+    /** When the author last changed the text; null while it is the original. */
+    editedAt: string | null;
 }
 
 export interface SearchHit {
@@ -426,8 +430,10 @@ export interface Services {
     // ---- comments
     listComments(a: Actor, pageId: string, i?: { limit?: number; cursor?: string }): Promise<CommentDto[]>; // needs read; oldest first, 100 per page by default
     countComments(a: Actor, pageId: string): Promise<number>; // needs read
-    addComment(a: Actor, pageId: string, body: string, anchor?: CommentAnchor | null): Promise<CommentDto>; // needs "comment"; anchor optional
-    resolveComment(a: Actor, commentId: string, resolved: boolean): Promise<CommentDto>; // author or "edit"
+    addComment(a: Actor, pageId: string, body: string, anchor?: CommentAnchor | null, parentId?: string | null): Promise<CommentDto>; // needs "comment"; a reply (parentId) has no anchor, one to a reply joins its thread, and one to a resolved thread opens it
+    updateComment(a: Actor, commentId: string, body: string): Promise<CommentDto>; // its author, with "comment"
+    deleteComment(a: Actor, commentId: string): Promise<void>; // its author while nobody else has replied, or "admin"; the replies go with it
+    resolveComment(a: Actor, commentId: string, resolved: boolean): Promise<CommentDto>; // of a whole thread, by its first comment: author or "edit"
 
     // ---- attachments: files stored in the database; access follows the page.
     // upload and delete need "edit" on the page, list and download need "read". Unreadable page -> 404.

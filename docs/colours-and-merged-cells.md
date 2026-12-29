@@ -62,3 +62,8 @@ BlockNote leaves out: collapsible blocks, tables (`content/tables.ts`), colours 
 | Confluence import | Text colours, underline, `status` colours, cell fills and merged cells. Lists, nested tables and expands in a cell become lines of text. Grey header cells are the default look of Confluence and get no fill |
 | Comments | They show no HTML, so an imported comment keeps neither |
 | Pasted tables | A table pasted from Excel, Word or Google still gets its merged cells split, and pasted text its colour removed |
+
+## A tag as text
+
+`<u>` or `<span …>` without a counterpart, or typed in the editor as text, is stored as `&lt;u>` and shown as `<u>`
+(`server/src/content/literal-tags.ts`). Taken for a tag, it would underline the rest of the page.

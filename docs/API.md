@@ -43,8 +43,9 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/pages/:id/diff | `?from=&to=` | `DiffLine[]` | diff |
 | POST | /api/pages/:id/revisions/:version/restore | | `PageDto` | restoreRevision |
 | GET | /api/pages/:id/comments | | `CommentDto[]` | listComments |
-| POST | /api/pages/:id/comments | `{body}` | `CommentDto` | addComment |
-| PATCH | /api/comments/:id | `{resolved}` | `CommentDto` | resolveComment |
+| POST | /api/pages/:id/comments | `{body,anchor?,parentId?}`; `parentId` makes it a reply | `CommentDto` | addComment |
+| PATCH | /api/comments/:id | `{resolved}` (a whole thread) or `{body}` (its author) | `CommentDto` | resolveComment / updateComment |
+| DELETE | /api/comments/:id | | 204; the replies go with it, 409 for an author others have answered | deleteComment |
 | GET | /api/pages/:id/attachments | | `AttachmentDto[]` | listAttachments |
 | POST | /api/pages/:id/attachments | multipart/form-data, поле `file` | `AttachmentDto` (201) | uploadAttachment |
 | GET | /api/attachments/:id | | байти файлу (`Content-Type`, `Content-Disposition`, `Content-Length`) | getAttachment |

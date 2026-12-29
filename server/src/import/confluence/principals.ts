@@ -89,6 +89,12 @@ export class Principals {
     /** The email or group name behind a principal key, for the report. */
     nameOf = (key: string): string => this.names.get(key) ?? key;
 
+    /** The WikiRazom user a Confluence person already has; none is created. */
+    known(person: CfUser): string | undefined {
+        const email = this.emailOf(person);
+        return email && this.userIds.get(email);
+    }
+
     /** The WikiRazom user for a Confluence person, created with --users create; undefined when neither works. */
     async user(person: CfUser): Promise<string | undefined> {
         const email = this.emailOf(person);

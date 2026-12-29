@@ -49,6 +49,8 @@ const ACTION_LABELS: Record<string, string> = {
     "proposal.reject": "Відхилено пропозицію",
     "proposal.withdraw": "Відкликано пропозицію",
     "comment.add": "Додано коментар",
+    "comment.update": "Змінено коментар",
+    "comment.delete": "Видалено коментар",
     "comment.resolve": "Змінено статус коментаря",
     "grant.set": "Надано доступ",
     "grant.remove": "Знято доступ",

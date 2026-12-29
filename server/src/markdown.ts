@@ -9,6 +9,7 @@
 import { ServerBlockNoteEditor } from "@blocknote/server-util";
 import { spreadBlockColors } from "./content/colors.js";
 import { writeDocument } from "./content/document.js";
+import { readDocument } from "./content/literal-tags.js";
 import { FenceTracker } from "./content/markdown-scan.js";
 import type { MarkdownPool } from "./workers/markdown-pool.js";
 
@@ -63,8 +64,8 @@ export async function convertMarkdown(md: string): Promise<string> {
     const { text, callouts } = protectCallouts(md);
     try {
         editor ??= ServerBlockNoteEditor.create();
-        const blocks = await editor.tryParseMarkdownToBlocks(text);
         const server = editor;
+        const blocks = await server._withJSDOM(async () => readDocument(text, (source) => server.editor.tryParseMarkdownToBlocks(source)));
         const written = await server._withJSDOM(async () => writeDocument(spreadBlockColors(blocks), (run) => server.editor.blocksToMarkdownLossy(run)));
         return cheapCanonical(restoreCallouts(written, callouts));
     } catch (err) {

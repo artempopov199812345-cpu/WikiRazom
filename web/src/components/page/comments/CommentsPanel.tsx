@@ -1,19 +1,20 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type RefObject, type SetStateAction } from "react";
 import { Collapse, SegmentedControl, UnstyledButton } from "@mantine/core";
 import { IconChevronDown } from "@tabler/icons-react";
 import { useReducedMotion } from "motion/react";
 import { api, type CommentAnchor, type CommentDto } from "../../../api";
 import type { AsyncState } from "../../../hooks";
 import { useListMotion } from "../../../motion/useListMotion";
-import { notifyError } from "../../../notify";
+import { notifyError, notifySuccess } from "../../../notify";
+import { useText } from "../../../settings/SettingsProvider";
 import { useMe } from "../../AuthContext";
-import { EmptyState, ErrorAlert, LoadingLines } from "../../Common";
+import { ConfirmModal, EmptyState, ErrorAlert, LoadingLines } from "../../Common";
 import { NoCommentsIllustration } from "../../illustrations";
 import { anchorFound, indexBlocks, type PickedQuote } from "../commentAnchor";
 import { useArticleTick } from "../useArticleTick";
-import { CommentCard } from "./CommentCard";
+import { CommentCard, type CommentActions, type CommentRights } from "./CommentCard";
 import { CommentComposer } from "./CommentComposer";
-import type { CommentDraft } from "./commentDraft";
+import type { CardDrafts, CommentDraft } from "./commentDraft";
 
 type Filter = "open" | "all";
 
@@ -22,11 +23,16 @@ interface CommentsPanelProps {
     canComment: boolean;
     /** Users with edit level can resolve any comment; others only their own. */
     canModerate: boolean;
+    /** Users with admin level can delete any comment, with its replies; others only their own that nobody else answered. */
+    canRemoveAny: boolean;
     /** Comments of the page, loaded by the page screen so the top bar and the panel share one list. */
     comments: AsyncState<CommentDto[]>;
     /** The unsent comment, owned by the page screen so closing the drawer keeps it. */
     draft: CommentDraft;
     onDraftChange: Dispatch<SetStateAction<CommentDraft>>;
+    /** Unsent replies and edits, owned by the page screen as well. */
+    cardDrafts: CardDrafts;
+    onCardDraftsChange: Dispatch<SetStateAction<CardDrafts>>;
     /** Total from the count endpoint. Falls back to the list length. */
     total?: number;
     /** Shows "Коментарі · N" above the filter. The drawer has its own title, so it turns this off. */
@@ -58,9 +64,12 @@ export function CommentsPanel({
     pageId,
     canComment,
     canModerate,
+    canRemoveAny,
     comments,
     draft,
     onDraftChange,
+    cardDrafts,
+    onCardDraftsChange,
     total,
     showHeading = true,
     composerRef,
@@ -70,6 +79,7 @@ export function CommentsPanel({
     onAnchorChange,
     onShowAnchor,
 }: CommentsPanelProps) {
+    const ui = useText();
     const me = useMe();
     const [filter, setFilter] = useState<Filter>("open");
     const [resolvedOpen, setResolvedOpen] = useState(false);
@@ -78,8 +88,16 @@ export function CommentsPanel({
     const listRef = useListMotion<HTMLDivElement>();
 
     const all = comments.data ?? [];
-    const openItems = all.filter((comment) => !comment.resolved);
-    const resolvedItems = all.filter((comment) => comment.resolved);
+    // A reply whose thread is not in the list stands on its own.
+    const ids = new Set(all.map(({ id }) => id));
+    const repliesTo = new Map<string, CommentDto[]>();
+    const threads = all.filter((comment) => {
+        if (!comment.parentId || !ids.has(comment.parentId)) return true;
+        repliesTo.set(comment.parentId, [...(repliesTo.get(comment.parentId) ?? []), comment]);
+        return false;
+    });
+    const openItems = threads.filter((comment) => !comment.resolved);
+    const resolvedItems = threads.filter((comment) => comment.resolved);
     const count = total ?? all.length;
 
     // Quotes whose text the article no longer holds. The article changes size when its blocks render, resize or load images,
@@ -95,7 +113,17 @@ export function CommentsPanel({
         setMissing((previous) => (sameIds(previous, next) ? previous : next));
     }, [article, comments.data, layoutTick]);
 
-    const canResolve = (comment: CommentDto) => canModerate || (comment.author.type === "user" && comment.author.id === me.id);
+    const isMine = ({ author }: CommentDto) => author.type === "user" && author.id === me.id;
+    const rightsOn = (comment: CommentDto): CommentRights => {
+        const isReply = Boolean(comment.parentId);
+        const mine = isMine(comment);
+        return {
+            resolve: !isReply && (canModerate || mine),
+            reply: canComment && !isReply && !comment.resolved,
+            edit: canComment && mine,
+            remove: canRemoveAny || (mine && (repliesTo.get(comment.id) ?? []).every(isMine)),
+        };
+    };
 
     // The list is changed through the updater of setData, so these callbacks do not depend on the list and stay the same
     // while the draft changes (the cards are memoised on their props).
@@ -140,16 +168,59 @@ export function CommentsPanel({
         [setComments],
     );
 
+    const [removing, setRemoving] = useState<CommentDto | null>(null);
+    const [removeBusy, setRemoveBusy] = useState(false);
+    const actions = useMemo<CommentActions>(
+        () => ({
+            onToggleResolved: (comment) => void toggleResolved(comment),
+            onReply: async (comment, text) => {
+                const created = await api.replyToComment(pageId, comment.id, text);
+                // The server opens a resolved thread that gets an answer.
+                setComments((list) => (list.some((item) => item.id === created.id) ? list : [...list.map((item) => (item.id === created.parentId ? { ...item, resolved: false } : item)), created]));
+            },
+            onEdit: async (comment, text) => {
+                const updated = await api.updateComment(comment.id, text);
+                setComments((list) => list.map((item) => (item.id === updated.id ? updated : item)));
+            },
+            onRemove: setRemoving,
+            onWrite: (comment, update) => onCardDraftsChange((cards) => ({ ...cards, [comment.id]: update(cards[comment.id]) })),
+        }),
+        [onCardDraftsChange, pageId, setComments, toggleResolved],
+    );
+    const remove = async (comment: CommentDto) => {
+        setRemoveBusy(true);
+        try {
+            await api.deleteComment(comment.id);
+            setComments((list) => list.filter((item) => item.id !== comment.id && item.parentId !== comment.id));
+            notifySuccess(ui("Коментар видалено", "Comment deleted"));
+        } catch (error) {
+            notifyError(error, ui("Не вдалося видалити коментар", "Could not delete the comment"));
+        } finally {
+            setRemoveBusy(false);
+            setRemoving(null);
+        }
+    };
+
     const renderCard = (comment: CommentDto) => (
         <CommentCard
             key={comment.id}
             comment={comment}
-            canResolve={canResolve(comment)}
-            onToggleResolved={toggleResolved}
+            {...rightsOn(comment)}
+            actions={actions}
+            writing={cardDrafts[comment.id]}
             anchorMissing={missing.has(comment.id)}
             onShowAnchor={onShowAnchor ? showQuote : undefined}
         />
     );
+    const renderThread = (comment: CommentDto) => {
+        const replies = repliesTo.get(comment.id);
+        return (
+            <Fragment key={comment.id}>
+                {renderCard(comment)}
+                {replies && <div className="comment-replies">{replies.map(renderCard)}</div>}
+            </Fragment>
+        );
+    };
 
     let body: ReactNode;
     if (comments.error !== undefined && comments.data === undefined) {
@@ -170,7 +241,7 @@ export function CommentsPanel({
         body = (
             <>
                 <div className="comment-list" ref={listRef}>
-                    {openItems.map(renderCard)}
+                    {openItems.map(renderThread)}
                 </div>
                 {openItems.length === 0 && <p className="comments-empty">Усі коментарі вирішено.</p>}
                 {filter === "all" && resolvedItems.length > 0 && (
@@ -185,7 +256,7 @@ export function CommentsPanel({
                             <IconChevronDown size={14} stroke={1.8} aria-hidden className={`comment-resolved-chevron${resolvedOpen ? " is-open" : ""}`} />
                         </UnstyledButton>
                         <Collapse expanded={resolvedOpen} transitionDuration={reduceMotion ? 0 : 200}>
-                            <div className="comment-list is-resolved">{resolvedItems.map(renderCard)}</div>
+                            <div className="comment-list is-resolved">{resolvedItems.map(renderThread)}</div>
                         </Collapse>
                     </div>
                 )}
@@ -231,6 +302,19 @@ export function CommentsPanel({
             )}
 
             <div className="comments-scroll">{body}</div>
+            <ConfirmModal
+                opened={removing !== null}
+                title={ui("Видалити коментар?", "Delete the comment?")}
+                message={
+                    removing && repliesTo.has(removing.id)
+                        ? ui("Коментар зникне назавжди разом із відповідями на нього.", "The comment will be gone for good, and the replies to it with it.")
+                        : ui("Коментар зникне назавжди.", "The comment will be gone for good.")
+                }
+                confirmLabel={ui("Видалити", "Delete")}
+                loading={removeBusy}
+                onConfirm={() => removing && void remove(removing)}
+                onClose={() => setRemoving(null)}
+            />
         </section>
     );
 }

@@ -528,7 +528,7 @@ describe("Confluence import authors, comments and favourites", () => {
     beforeAll(async () => {
         for (const name of ["writer", "editor"]) ids[name] = (await svc.createUser(admin, { email: `${name}@au.test`, name, password: "user-pass-12345" })).id;
         fake.spaces.push({ key: "AU", name: "Автори" });
-        fake.pages.push({ id: "au1", space: "AU", title: "Авторська", storage: "<p>Текст</p>", author: "writer", created: "2025-03-01T10:00:00.000Z", editor: "editor", when: "2025-04-02T11:00:00.000Z", version: 3 });
+        fake.pages.push({ id: "au1", space: "AU", title: "Авторська", storage: '<p>Текст для <ac:link><ri:user ri:userkey="key-writer" /></ac:link></p>', author: "writer", created: "2025-03-01T10:00:00.000Z", editor: "editor", when: "2025-04-02T11:00:00.000Z", version: 3 });
         fake.comments.push(
             { id: "cm1", pageId: "au1", author: "writer", created: "2025-05-01T09:00:00.000Z", body: "<p>Перший</p>" },
             { id: "cm2", pageId: "au1", author: "editor", created: "2025-05-02T09:00:00.000Z", body: "<p>Про виділене</p>", quote: "важливий текст", resolved: true },
@@ -540,6 +540,7 @@ describe("Confluence import authors, comments and favourites", () => {
     it("puts the Confluence creator, last editor and their dates on the page and its revisions", async () => {
         const { byTitle } = await runImport({ select: { spaces: ["AU"] }, directory: directory() });
         const id = byTitle("Авторська").targetId!;
+        expect((await svc.getPage(admin, id)).contentMd).toContain(`Текст для [@writer](/u/${ids.writer})`);
         expect(await pageRow(id)).toMatchObject({ created_by_id: ids.writer, created_at: new Date("2025-03-01T10:00:00.000Z"), updated_by_id: ids.editor, updated_at: new Date("2025-04-02T11:00:00.000Z") });
         expect(await revisions(id)).toEqual([
             [1, ids.writer, "2025-03-01T10:00:00.000Z"],
@@ -554,8 +555,64 @@ describe("Confluence import authors, comments and favourites", () => {
         expect(comments.map((c) => [c.author.id, c.createdAt, c.body, c.anchor?.quote ?? null, c.resolved])).toEqual([
             [ids.writer, "2025-05-01T09:00:00.000Z", "Перший", null, false],
             [ids.editor, "2025-05-02T09:00:00.000Z", "Про виділене", "важливий текст", true],
-            [admin.id, "2025-05-03T09:00:00.000Z", "*Автор у Confluence: ghost*\n\nВідповідь", "важливий текст", false],
+            [admin.id, "2025-05-03T09:00:00.000Z", "*Автор у Confluence: ghost*\n\nВідповідь", null, false],
         ]);
+        expect(comments.map((c) => c.parentId)).toEqual([null, null, comments[1].id]);
+    });
+
+    it("puts replies imported before the wiki had threads into them, with what was answered to them here", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        const [, question, answer] = await svc.listComments(admin, page);
+        await db.query("UPDATE comments SET parent_id = NULL, anchor_quote = 'важливий текст' WHERE id = $1", [answer.id]);
+        const here = await svc.addComment(admin, page, "Відповідь у вікі", null, answer.id);
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const comments = await svc.listComments(admin, page);
+        expect(comments.map((c) => [c.id, c.parentId, c.anchor?.quote ?? null]).slice(1)).toEqual([[question.id, null, "важливий текст"], [answer.id, question.id, null], [here.id, question.id, null]]);
+        await svc.deleteComment(admin, here.id);
+    });
+
+    it("leaves a comment deleted in the wiki deleted", async () => {
+        fake.comments.push({ id: "cm9", pageId: "au1", author: "writer", created: "2025-05-04T10:00:00.000Z", body: "<p>Зайвий</p>" });
+        const { byTitle } = await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const page = byTitle("Авторська").targetId!;
+        const extra = (await svc.listComments(admin, page)).find((c) => c.body === "Зайвий")!;
+        await svc.deleteComment(admin, extra.id);
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        expect((await svc.listComments(admin, page)).map((c) => c.body)).not.toContain("Зайвий");
+    });
+
+    it("brings back the comments of a purged page made anew, also when that run stopped before them", async () => {
+        fake.pages.push({ id: "au9", space: "AU", title: "Очищена", storage: "<p>Текст</p>" });
+        fake.comments.push({ id: "cm90", pageId: "au9", author: "writer", created: "2025-05-05T09:00:00.000Z", body: "<p>Давній</p>" });
+        const run = async (recreateDeleted = false) => (await runImport({ select: { spaces: ["AU"] }, directory: directory(), recreateDeleted })).byTitle("Очищена");
+        const first = (await run()).targetId!;
+        await db.query("DELETE FROM pages WHERE id = $1", [first]);
+        fake.fail("/rest/api/content/au9/child/comment", { status: 400 });
+        await run(true);
+        const again = await run();
+        expect(again.targetId).not.toBe(first);
+        expect((await svc.listComments(admin, again.targetId!)).map((c) => c.body)).toEqual(["Давній"]);
+    });
+
+    it("adds an imported reply to a resolved thread without opening it", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        fake.comments.push({ id: "cm31", pageId: "au1", author: "writer", created: "2025-05-03T10:00:00.000Z", body: "<p>Пізня відповідь</p>", parentId: "cm2" });
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const comments = await svc.listComments(admin, page);
+        const late = comments.find((c) => c.body === "Пізня відповідь")!;
+        expect(comments.find((c) => c.id === late.parentId)).toMatchObject({ body: "Про виділене", resolved: true });
+        await svc.deleteComment(admin, late.id);
+    });
+
+    it("mentions a person whose account the same run creates", async () => {
+        fake.spaces.push({ key: "NEWP", name: "Нові люди" });
+        fake.users.push({ username: "newcomer@au.test", displayName: "Нова Людина" });
+        fake.pages.push({ id: "np1", space: "NEWP", title: "Згадка", storage: '<p>Див. <ac:link><ri:user ri:userkey="key-newcomer@au.test" /></ac:link></p>', author: "newcomer@au.test" });
+        const { byTitle } = await runImport({ select: { spaces: ["NEWP"] }, users: "create" });
+        const user = (await svc.listUsers(admin)).find((u) => u.email === "newcomer@au.test")!;
+        expect((await svc.getPage(admin, byTitle("Згадка").targetId!)).contentMd).toContain(`](/u/${user.id})`);
     });
 
     it("adds only new comments on a repeat run, and keeps the editor of a page edited in the wiki", async () => {

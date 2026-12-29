@@ -116,7 +116,7 @@ describe("3. tags and comments at volume", () => {
             const got = await fx.svc.listComments(fx.admin, page.id, { limit: 200, cursor });
             total += got.length;
             if (got.length < 200) break;
-            cursor = encodeCursor([got[got.length - 1]!.id]);
+            cursor = encodeCursor([got.at(-1)!.createdAt, got.at(-1)!.id]);
         }
         expect(total).toBe(10_000);
         const res = await fx.call("GET", `/api/pages/${page.id}/comments?limit=200`);

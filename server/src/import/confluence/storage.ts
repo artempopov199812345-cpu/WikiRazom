@@ -9,6 +9,7 @@ import { checklistBlock, codeFence, tableBlock } from "../../content/blocks.js";
 import { backgroundColor, COLOR_END, type Colors, colorTag, cssColors, hasColor, type PaletteColor } from "../../content/colors.js";
 import { type ImageTag, imageTag } from "../../content/images.js";
 import { UNDERLINE, UNDERLINE_END } from "../../content/inline-tags.js";
+import { personHref } from "../../content/mentions.js";
 import { tableHtml } from "../../content/tables.js";
 import { cellContent } from "./cells.js";
 import type { ImportLabels } from "./labels.js";
@@ -48,6 +49,8 @@ export interface StorageContext {
     /** Markdown alone, for a text that is shown without HTML (a comment): no colours, image widths or merged cells. */
     withoutHtml?: boolean;
     userName(ref: UserRef): string | undefined;
+    /** WikiRazom account of a mentioned person; without one their name stays as text. */
+    userId?(ref: UserRef): string | undefined;
     /** Attachments of the page being converted, for the "attachments" macro. */
     attachments: readonly { fileName: string; href: string }[];
     /** Address of the page being converted in Confluence. */
@@ -354,6 +357,8 @@ class Renderer implements StorageRenderer {
                 const user: UserRef = { userKey: ref.attrs["ri:userkey"], username: ref.attrs["ri:username"], accountId: ref.attrs["ri:account-id"] };
                 const name = this.ctx.userName(user);
                 if (!name) this.warn("user-unknown", user.username ?? user.userKey ?? user.accountId);
+                const id = this.ctx.userId?.(user);
+                if (id && name && !label) return this.link(`@${this.text(name)}`, personHref(id));
                 return label || this.text(name ?? user.username ?? "");
             }
             case "ri:url": {

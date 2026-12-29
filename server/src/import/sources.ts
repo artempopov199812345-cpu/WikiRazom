@@ -25,6 +25,14 @@ const COLUMNS = `kind, source_id AS "sourceId", target_id AS "targetId", source_
     target_version AS "targetVersion", source_url AS "sourceUrl", source_author AS "sourceAuthor",
     source_created_at AS "sourceCreatedAt", source_updated_at AS "sourceUpdatedAt"`;
 
+/**
+ * Marks imported comments as deleted in the wiki from this page: their records name the page itself, so an import does not add
+ * them there again. A page made anew still gets them.
+ */
+export async function forgetComments(db: Db, commentIds: readonly string[], pageId: string): Promise<void> {
+    await db.query("UPDATE import_sources SET target_id = $2 WHERE kind = 'comment' AND target_id = ANY($1::text[])", [commentIds, pageId]);
+}
+
 export class ImportSources {
     constructor(
         private readonly db: Db,

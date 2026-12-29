@@ -5,6 +5,7 @@
 import type { BlockNoteEditor } from "@blocknote/core";
 import { spreadBlockColors } from "../../../server/src/content/colors.js";
 import { writeDocument } from "../../../server/src/content/document.js";
+import { readDocument } from "../../../server/src/content/literal-tags.js";
 import { fromCoreBlocks, prepareForMarkdown, tidyCalloutMarkdown, type CoreBlock } from "./markdown-core";
 
 type AnyEditor = BlockNoteEditor<any, any, any>;
@@ -22,6 +23,6 @@ export function toMarkdown(editor: AnyEditor, blocks: readonly unknown[]): strin
 
 /** Editor blocks for stored Markdown: valid chart, mermaid and math fences and [!TYPE] quotes become custom blocks. */
 export function fromMarkdown<E extends AnyEditor>(editor: E, markdown: string): Parameters<E["replaceBlocks"]>[1] {
-    const parsed = editor.tryParseMarkdownToBlocks(markdown) as unknown as CoreBlock[];
+    const parsed = readDocument(markdown, (source) => editor.tryParseMarkdownToBlocks(source) as unknown as CoreBlock[]);
     return fromCoreBlocks(parsed) as unknown as Parameters<E["replaceBlocks"]>[1];
 }

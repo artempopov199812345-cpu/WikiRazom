@@ -67,6 +67,8 @@
     "test/web-breadcrumbs-render.test.ts",
     "test/web-comment-locate.test.ts",
     "test/web-comment-panel.test.ts",
+    "test/web-comment-threads.test.ts",
+    "test/web-internal-links.test.ts",
     "test/web-comment-markers.test.ts",
     "test/web-comment-nested.test.ts",
     "test/web-comment-selection.test.ts",

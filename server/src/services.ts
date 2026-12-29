@@ -7,6 +7,7 @@
  *
  * Inside `db.tx(async (t) => ...)` only `t` is used (PGlite is single-connection).
  */
+import { forgetComments } from "./import/sources.js";
 import { fileIdsIn, relinkCopy, syncLinks } from "./page-links.js";
 import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
@@ -111,6 +112,8 @@ const WRITE_TOOL = {
     proposeCreate: "propose_new_page",
     addComment: "add_comment",
     resolveComment: "add_comment",
+    updateComment: "add_comment",
+    deleteComment: "add_comment",
 } as const;
 
 function requireTool(a: Actor, tool: string): void {
@@ -240,6 +243,8 @@ interface CommentRow {
     created_at: DbDate;
     anchor_block_id: string | null;
     anchor_quote: string | null;
+    parent_id: string | null;
+    edited_at: DbDate | null;
 }
 
 interface GrantRow {
@@ -1418,6 +1423,8 @@ async function commentDto(s: Scope, r: CommentRow): Promise<CommentDto> {
         resolved: r.resolved,
         createdAt: toIso(r.created_at),
         anchor: r.anchor_quote === null ? null : { blockId: r.anchor_block_id, quote: r.anchor_quote },
+        parentId: r.parent_id,
+        editedAt: r.edited_at && toIso(r.edited_at),
     };
 }
 
@@ -1529,8 +1536,9 @@ async function revisionRow(db: Db, pageId: string, version: number): Promise<Rev
     return row;
 }
 
-async function commentRow(db: Db, id: string): Promise<CommentRow> {
-    const row = plausibleId(id) ? await db.one<CommentRow>("SELECT * FROM comments WHERE id = $1", [id]) : undefined;
+/** `lock` holds the row until the transaction ends: "FOR KEY SHARE" against its deletion, "FOR UPDATE" against new replies too. */
+async function commentRow(db: Db, id: string, lock: "" | "FOR KEY SHARE" | "FOR UPDATE" = ""): Promise<CommentRow> {
+    const row = plausibleId(id) ? await db.one<CommentRow>(`SELECT * FROM comments WHERE id = $1 ${lock}`, [id]) : undefined;
     if (!row) throw notFound("Коментар не знайдено");
     return row;
 }
@@ -3110,7 +3118,18 @@ function proposalServices(db: Db): Part<
 
 const COMMENT_PAGE = 100;
 
-function commentServices(db: Db): Part<"listComments" | "countComments" | "addComment" | "resolveComment"> {
+async function requireCommentsOn(db: Db): Promise<void> {
+    await settingsFor(db).ready;
+    if (!settingsFor(db).get("content.commentsEnabled")) throw forbidden("Коментарі вимкнено адміністратором");
+}
+
+function requireCommentText(body: unknown): string {
+    const text = requireText(body, "Коментар");
+    if (codePointLength(text) > COMMENT_MAX_CHARS) throw badRequest(COMMENT_TOO_LONG);
+    return text;
+}
+
+function commentServices(db: Db): Part<"listComments" | "countComments" | "addComment" | "updateComment" | "deleteComment" | "resolveComment"> {
     return {
         async countComments(a, pageId) {
             const s = scope(db, a);
@@ -3122,13 +3141,15 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
         async listComments(a, pageId, i = {}) {
             const s = scope(db, a);
             await requireReadablePage(s, pageId);
-            // Oldest first; the cursor is the id of the last comment of the previous page (keyset on created_at, id).
-            const after = decodeCursor(i.cursor, 1)?.[0] ?? null;
+            // Oldest first; the cursor is the time and id of the last comment of the previous page (keyset on created_at, id). The
+            // time, in milliseconds, serves when that comment was deleted meanwhile: none after it is then left out.
+            const [at, after] = decodeCursor(i.cursor, 2) ?? [null, null];
+            if (at !== null && !(/^\d{4}-[\d-]{5}T[\d:.]+Z$/.test(at) && Date.parse(at))) throw badRequest("Невірний курсор");
             const rows = await db.query<CommentRow>(
                 `SELECT * FROM comments WHERE page_id = $1
-                   AND ($2::text IS NULL OR (created_at, id) > (SELECT c.created_at, c.id FROM comments c WHERE c.id = $2::text))
+                   AND ($2::text IS NULL OR (created_at, id) > (COALESCE((SELECT c.created_at FROM comments c WHERE c.id = $2::text), $4::timestamptz), $2::text))
                  ORDER BY created_at, id LIMIT $3`,
-                [pageId, after, pageSize(i.limit, COMMENT_PAGE)],
+                [pageId, after, pageSize(i.limit, COMMENT_PAGE), at],
             );
             await s.names.prefetchRefs(rows.map((r) => ({ type: r.author_type, id: r.author_id })));
             const out: CommentDto[] = [];
@@ -3136,25 +3157,61 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
             return out;
         },
 
-        async addComment(a, pageId, body, anchor = null) {
+        async addComment(a, pageId, body, anchor = null, parentId = null) {
             requireTool(a, WRITE_TOOL.addComment);
-            await settingsFor(db).ready;
-            if (!settingsFor(db).get("content.commentsEnabled")) throw forbidden("Коментарі вимкнено адміністратором");
+            await requireCommentsOn(db);
             const s = scope(db, a);
             await readPage(s, pageId, "comment");
-            const text = requireText(body, "Коментар");
-            if (codePointLength(text) > COMMENT_MAX_CHARS) throw badRequest(COMMENT_TOO_LONG);
+            const text = requireCommentText(body);
+            if (anchor && parentId !== null) throw badRequest("Відповідь не може мати власної цитати");
             const quoted = anchor ? requireAnchor(anchor) : null;
             const id = newId();
             await db.tx(async (t) => {
+                const target = parentId === null ? null : await commentRow(t, parentId);
+                if (target && target.page_id !== pageId) throw notFound("Коментар не знайдено");
+                // The start of the thread alone is locked, so a reply and a deletion of the thread wait in one order.
+                const thread = target && (await commentRow(t, target.parent_id ?? target.id, "FOR KEY SHARE"));
                 // One INSERT with or without the anchor, so an anchored comment costs no extra query.
                 await t.query(
-                    "INSERT INTO comments (id, page_id, body, author_type, author_id, anchor_block_id, anchor_quote) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                    [id, pageId, text, a.type, a.id, quoted?.blockId ?? null, quoted?.quote ?? null],
+                    "INSERT INTO comments (id, page_id, body, author_type, author_id, anchor_block_id, anchor_quote, parent_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    [id, pageId, text, a.type, a.id, quoted?.blockId ?? null, quoted?.quote ?? null, thread?.id ?? null],
                 );
+                // An answer to a resolved thread opens it again: among the resolved ones nobody would see it.
+                if (thread?.resolved) await t.query("UPDATE comments SET resolved = FALSE WHERE id = $1", [thread.id]);
                 await audit(t, a, "comment.add", "comment", id, { pageId });
             });
             return commentDto(s, await commentRow(db, id));
+        },
+
+        async updateComment(a, commentId, body) {
+            requireTool(a, WRITE_TOOL.updateComment);
+            await requireCommentsOn(db);
+            const s = scope(db, a);
+            const row = await commentRow(db, commentId);
+            await readPage(s, row.page_id, "comment");
+            if (!isAuthor(a, row)) throw forbidden("Змінити коментар може лише його автор");
+            const text = requireCommentText(body);
+            if (text !== row.body) {
+                await db.tx(async (t) => {
+                    await t.query("UPDATE comments SET body = $2, edited_at = now() WHERE id = $1", [commentId, text]);
+                    await audit(t, a, "comment.update", "comment", commentId, { pageId: row.page_id });
+                });
+            }
+            return commentDto(s, await commentRow(db, commentId));
+        },
+
+        async deleteComment(a, commentId) {
+            requireTool(a, WRITE_TOOL.deleteComment);
+            const { page_id: pageId, ...found } = await commentRow(db, commentId);
+            const { level } = await readPage(scope(db, a), pageId, isAuthor(a, found) ? "read" : "admin");
+            await db.tx(async (t) => {
+                await commentRow(t, commentId, "FOR UPDATE");
+                const replies = await t.query<CommentRow>("SELECT * FROM comments WHERE parent_id = $1", [commentId]);
+                if (!atLeast(level, "admin") && replies.some((reply) => !isAuthor(a, reply))) throw conflict("На коментар уже відповіли: видалити його може лише адміністратор");
+                await t.query("DELETE FROM comments WHERE id = $1", [commentId]);
+                await forgetComments(t, [commentId, ...replies.map((reply) => reply.id)], pageId);
+                await audit(t, a, "comment.delete", "comment", commentId, { pageId, replies: replies.length });
+            });
         },
 
         async resolveComment(a, commentId, resolved) {
@@ -3162,6 +3219,7 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
             const s = scope(db, a);
             const row = await commentRow(db, commentId);
             await readPage(s, row.page_id, isAuthor(a, row) ? "read" : "edit");
+            if (row.parent_id !== null) throw badRequest("Вирішують усе обговорення, а не окрему відповідь");
             await db.tx(async (t) => {
                 await t.query("UPDATE comments SET resolved = $2 WHERE id = $1", [commentId, resolved]);
                 await audit(t, a, "comment.resolve", "comment", commentId, { pageId: row.page_id, resolved });

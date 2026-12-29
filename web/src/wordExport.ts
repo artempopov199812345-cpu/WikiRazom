@@ -1,3 +1,4 @@
+import { mentionedPerson } from "../../server/src/content/mentions.js";
 import { COLORS_DEFAULT } from "@blocknote/core";
 import { Document, HeadingLevel, Paragraph, TextRun, Packer, ExternalHyperlink, ShadingType, Table, TableCell, TableRow, WidthType, ImageRun, type IRunOptions, type ParagraphChild } from "docx";
 import { marked, type Token } from "marked";
@@ -64,6 +65,7 @@ async function inline(tokens:Token[], style:RunStyle={}):Promise<ParagraphChild[
         } else if(t.type==="strong"||t.type==="em"){
             out.push(...await inline(t.tokens ?? [],{...style,...(t.type==="strong"?{bold:true}:{italics:true})}));
         } else if(t.type==="link"||t.type==="image"){
+            if(mentionedPerson(t.href)){out.push(new TextRun({...style,text:t.text}));continue;}
             let url:URL;
             try {url=new URL(t.href,location.href);} catch {out.push(new TextRun(t.text)); continue;}
             if(!["https:","http:","mailto:"].includes(url.protocol)){out.push(new TextRun(t.text));continue;}
