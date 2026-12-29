@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { Button, Group, Modal, Select, Stack, Text } from "@mantine/core";
-import { api, type PageDto } from "../api";
+import { Alert, Button, Group, Modal, Select, Stack, Text } from "@mantine/core";
+import { api, type PageDto, type ResourceType } from "../api";
 import { useAsync } from "../hooks";
 import { notifyError, notifySuccess } from "../notify";
 import { useText } from "../settings/SettingsProvider";
@@ -10,6 +10,13 @@ import { TemplateFields } from "./TemplateFields";
 
 const NEW_IN_SPACE = "__space__";
 const NEW_IN_WIKI = "__wiki__";
+
+/** Whether a space or a page is closed to someone by a rule of its own. One the viewer does not manage counts as open. */
+const isClosedToSomeone = (type: ResourceType, id: string): Promise<boolean> =>
+    api.listGrants(type, id).then(
+        (grants) => grants.some(({ level }) => level === "none"),
+        () => false,
+    );
 
 interface SaveTemplateModalProps {
     opened: boolean;
@@ -22,6 +29,15 @@ export function SaveTemplateModal({ opened, onClose, page }: SaveTemplateModalPr
     const ui = useText();
     const me = useMe();
     const templates = useAsync(opened ? () => api.listTemplates(page.spaceId) : null, [opened, page.spaceId]);
+    const closed = useAsync(
+        opened
+            ? async () => {
+                  const [space, ...pages] = await Promise.all([isClosedToSomeone("space", page.spaceId), ...[...page.breadcrumbs, page].map(({ id }) => isClosedToSomeone("page", id))]);
+                  return { space, page: pages.includes(true) };
+              }
+            : null,
+        [opened, page.id],
+    );
     const [target, setTarget] = useState(NEW_IN_SPACE);
     const [text, setText] = useState({ name: "", description: "" });
     const [busy, setBusy] = useState(false);
@@ -33,6 +49,9 @@ export function SaveTemplateModal({ opened, onClose, page }: SaveTemplateModalPr
     }, [opened, page.id]);
 
     const manageable = (templates.data ?? []).filter((template) => template.canManage);
+    const isForWiki = target === NEW_IN_WIKI || manageable.some((template) => template.id === target && template.spaceId === null);
+    // Those a space is closed to do not see its templates, only those of the whole wiki.
+    const isOpening = closed.data?.page || (isForWiki && closed.data?.space);
     const choose = (value: string) => {
         setTarget(value);
         const template = manageable.find((item) => item.id === value);
@@ -72,8 +91,9 @@ export function SaveTemplateModal({ opened, onClose, page }: SaveTemplateModalPr
                         allowDeselect={false}
                     />
                     <TemplateFields value={text} onChange={setText} />
+                    {isOpening && <Alert color="yellow">{ui("Ця сторінка закрита для частини людей. Через шаблон її текст можуть побачити й вони.", "This page is closed to some people. Through the template they may see its text too.")}</Alert>}
                     <Text size="sm" c="dimmed">
-                        {target === NEW_IN_WIKI || manageable.some((template) => template.id === target && template.spaceId === null)
+                        {isForWiki
                             ? ui("Текст і зображення побачать усі користувачі вікі.", "Every user of the wiki will see the text and images.")
                             : ui("Текст і зображення побачать усі, хто може читати цей простір.", "Everyone who can read the space will see the text and images.")}
                     </Text>

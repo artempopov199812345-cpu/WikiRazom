@@ -7,7 +7,7 @@ import { FenceTracker } from "./markdown-scan.js";
 import { type InlineNode, inlineNodes, mapInline, type MarkdownBlock } from "./model.js";
 
 /** Code, which holds no tags, or a tag, with the backslash that makes it text. */
-const CODE_OR_TAG = /(`+)(?!`).*?(?<!`)\1(?!`)|(\\?)<(\/?)(u|span)\b[^>\n]{0,300}>/gi;
+const CODE_OR_TAG = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|(\\?)<(\/?)(u|span)\b[^>\n]{0,300}>/gi;
 const ANY_TAG = /(?:<|&lt;)\/?(?:u|span)\b/i;
 const LITERAL = /<(?=\/?(?:u|span)\b)/gi;
 const STORED = /&lt;(?=\/?(?:u|span)\b)/gi;

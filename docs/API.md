@@ -27,7 +27,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | GET | /api/pages/:id/preview | | `{id,title,spaceId,spaceKey,spaceName,spaceIcon,excerpt,owner,updatedAt}`, excerpt up to 180 characters of plain text | route only (routes/page-preview.ts), same read check as getPage |
 | POST | /api/pages | `{spaceId,parentId?,title,contentMd?,templateId?,status?,tags?,reviewIntervalDays?,message?}` (without `contentMd` the text is the template's) | `PageDto` | createPage |
 | PATCH | /api/pages/:id | `{baseVersion,title?,contentMd?,status?,tags?,reviewIntervalDays?,ownerId?,message?}` | `PageDto` (409 on stale baseVersion) | updatePage |
-| POST | /api/pages/:id/copy | `{spaceId,parentId?,title?,withSubpages?}` | `PageDto` of the copy (201), with the files; subpages the caller cannot see are left out, at most 500 pages | copyPage |
+| POST | /api/pages/:id/copy | `{spaceId,parentId?,title?,withSubpages?}` | `PageDto` of the copy (201), with the files; subpages the caller cannot see are left out, at most 500 pages. Whoever is denied a page (a `none` grant, inherited ones included) is denied its copy; everyone else has the access of the new place | copyPage |
 | POST | /api/pages/:id/move | `{parentId,position?}` | `PageDto` | movePage |
 | DELETE | /api/pages/:id | | 204 (with its subpages, to the trash of the space) | deletePage |
 | GET | /api/spaces/:id/trash | | `TrashItemDto[]`, deletions the caller could undo (admin on every page), latest first | listTrash |
@@ -35,7 +35,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | POST | /api/pages/:id/verify | `{baseVersion}` (the version the reviewer read) | `PageDto` (409 when the page has moved on) | verifyPage |
 | GET | /api/spaces/:id/templates | | `TemplateDto[]` of the space, then of the whole wiki | listTemplates |
 | GET | /api/templates/:id | | `TemplateDto` with `contentMd` | getTemplate |
-| POST | /api/templates | `{spaceId?,pageId,name,description?}`: the text and its files are taken from the page; without `spaceId` for the whole wiki (workspace admin) | `TemplateDto` (201) | createTemplate |
+| POST | /api/templates | `{spaceId?,pageId,name,description?}`: the text of the page is taken, with those of its own files that the text shows; without `spaceId` for the whole wiki (workspace admin) | `TemplateDto` (201) | createTemplate |
 | PATCH | /api/templates/:id | `{pageId?,name?,description?}`; `pageId` replaces the text | `TemplateDto` | updateTemplate |
 | DELETE | /api/templates/:id | | 204; pages made from it stay | deleteTemplate |
 | GET | /api/pages/:id/revisions | | `RevisionDto[]` (no bodies) | listRevisions |

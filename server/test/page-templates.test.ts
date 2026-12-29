@@ -162,16 +162,14 @@ describe("page templates", () => {
         expect(second.contentMd).toBe(`[Мета](/p/${second.id}#мета) [інша](/p/${elsewhere.id})`);
     });
 
-    it("keeps a file attached to another page only if its author can read that page", async () => {
-        const text = async (on: SpaceDto) => {
-            const home = await svc.createPage(admin, { spaceId: on.id, title: "Звідки файл" });
-            const file = await svc.uploadAttachment(admin, home.id, { fileName: `${on.name}.txt`, mimeType: "text/plain", data: Buffer.from(on.name) });
-            return `[файл](${file.url})`;
-        };
-        const sample = await page(`${await text(space)}\n\n${await text(other)}`);
-        const template = await svc.createTemplate(owner, { spaceId: space.id, pageId: sample.id, name: "З чужими файлами" });
+    it("leaves a file of another page there, also when its author can read that page", async () => {
+        const secret = await svc.createPage(admin, { spaceId: other.id, title: "Закрита" });
+        const file = await svc.uploadAttachment(admin, secret.id, { fileName: "зарплати.txt", mimeType: "text/plain", data: Buffer.from("Зарплати") });
+        const contentMd = `[файл](${file.url})\n\nПриклад \`${file.url}\`:\n\n\`\`\`text\n${file.url}\n\`\`\``;
+        const template = await svc.createTemplate(admin, { pageId: (await page(contentMd)).id, name: "З чужим файлом" });
         const made = await svc.createPage(editor, { spaceId: space.id, title: "Сторінка", templateId: template.id });
-        expect((await svc.listAttachments(editor, made.id)).map((file) => file.fileName)).toEqual([`${space.name}.txt`]);
+        expect([made.contentMd, await svc.listAttachments(editor, made.id)]).toEqual([contentMd, []]);
+        await expect(svc.getAttachment(editor, file.id)).rejects.toMatchObject({ status: 404 });
     });
 
     it("shows none of a space to those who read only a page of it, and none at all to a token of certain pages", async () => {

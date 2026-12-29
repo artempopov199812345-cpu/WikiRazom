@@ -22,6 +22,12 @@ it("stores a tag without a counterpart as text, the same on every save", async (
     }
 });
 
+it("takes for code only what a run of backticks of the same length closes", () => {
+    let read = "";
+    readDocument("Одна ``дві <u> одна` кінець", (text) => ((read = text), []));
+    expect(read).toBe("Одна ``дві &lt;u> одна` кінець");
+});
+
 it("shows it in the editor as it was typed", () => {
     const { editor } = ServerBlockNoteEditor.create();
     const [block] = readDocument("Тег &lt;u> і **&lt;/u>**", (text) => editor.tryParseMarkdownToBlocks(text));
@@ -30,6 +36,6 @@ it("shows it in the editor as it was typed", () => {
 
 it("reads a text full of tags in linear time", () => {
     const started = performance.now();
-    for (const text of ["<u ".repeat(10_000), "<u>".repeat(10_000), "`<u>".repeat(8_000)]) readDocument(text, () => []);
+    for (const text of ["<u ".repeat(10_000), "<u>".repeat(10_000), "`<u>".repeat(8_000), `Рядок ${"`".repeat(40_000)}<u>`]) readDocument(text, () => []);
     expect(performance.now() - started).toBeLessThan(3000);
 });

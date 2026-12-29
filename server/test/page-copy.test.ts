@@ -159,6 +159,45 @@ describe("copyPage", () => {
         expect(await svc.listGrants(admin, "page", beside.id)).toEqual([]);
     });
 
+    it("keeps a denial that the page and its new place share, when the new place gives access nearer", async () => {
+        const original = await page("Обмежена");
+        const open = await page("Відкритий розділ");
+        const below = await page("Підрозділ", open);
+        const [outsider, member] = [await person("Сторонній"), await person("Учасник")];
+        const group = await svc.createGroup(admin, { name: `Гості ${++seq}` });
+        await svc.setGroupMembers(admin, group.id, [{ type: "user", id: member.id }]);
+        await grant("space", source.id, outsider, "none");
+        await svc.setGrant(admin, { resourceType: "space", resourceId: source.id, principalType: "group", principalId: group.id, level: "none" });
+        const closed = await page("Закритий розділ");
+        await grant("page", closed.id, member, "none");
+        for (const parentId of [null, closed.id]) {
+            const copy = await svc.copyPage(admin, original.id, { spaceId: source.id, parentId, title: "Копія" });
+            expect(await svc.listGrants(admin, "page", copy.id)).toEqual([]); // the denial of the space holds there by itself
+        }
+        for (const who of [outsider, member]) await grant("page", open.id, who, "read");
+        await grant("page", open.id, editor, "edit");
+
+        await svc.copyPage(editor, original.id, { spaceId: source.id, parentId: open.id, title: "Копія" });
+        await svc.copyPage(editor, original.id, { spaceId: source.id, parentId: below.id, title: "Копія нижче" });
+        for (const who of [outsider, member]) expect(await tree(source, who)).toEqual(["Відкритий розділ", "Відкритий розділ > Підрозділ"]);
+        expect(await tree(source, editor)).toContain("Підрозділ > Копія нижче");
+    });
+
+    it("leaves a copy beside its original open to those who can read the original", async () => {
+        const section = await page("Розділ команди");
+        const original = await page("Нотатки", section);
+        const colleague = await person("Колега");
+        const team = await svc.createGroup(admin, { name: `Команда ${++seq}` });
+        await svc.setGroupMembers(admin, team.id, [editor, colleague].map(({ id }) => ({ type: "user", id })));
+        await db.query("DELETE FROM grants WHERE resource_id = $1", [source.id]);
+        await svc.setGrant(admin, { resourceType: "space", resourceId: source.id, principalType: "group", principalId: "everyone", level: "none" });
+        await svc.setGrant(admin, { resourceType: "page", resourceId: section.id, principalType: "group", principalId: team.id, level: "edit" });
+
+        const copy = await svc.copyPage(editor, original.id, { spaceId: source.id, parentId: section.id, title: "Копія" });
+        expect((await svc.getPage(colleague, copy.id)).level).toBe("edit");
+        expect(await svc.listGrants(admin, "page", copy.id)).toEqual([]);
+    });
+
     it("keeps the denials of a whole space", async () => {
         const original = await page("Регламент");
         const outsider = await person("Сторонній");
