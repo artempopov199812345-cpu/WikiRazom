@@ -75,7 +75,7 @@ describe("one archive for the wiki and the studio (F12)", () => {
         const file = join(tmp, "bundle.tar.gz");
         const made = await backup({ target: { kind: "pglite", dir: src }, out: file, studioDir: studioSrc });
         writer.close();
-        expect(made.archive).toBe("wikirazom-v2");
+        expect(made.archive).toBe("wikirazom-v3");
         expect(made.studio).toEqual({ included: true, files: 1 });
 
         const entries = readTar(gunzipSync(readFileSync(file)));
@@ -91,7 +91,7 @@ describe("one archive for the wiki and the studio (F12)", () => {
         const dst = join(tmp, "dst-pglite");
         const studioDst = join(tmp, "dst-studio");
         const result = await restore({ target: { kind: "pglite", dir: dst }, in: file, studioDir: studioDst });
-        expect(result.archive).toBe("wikirazom-v2");
+        expect(result.archive).toBe("wikirazom-v3");
         expect(result.studio).toEqual({ restored: true, files: 1 });
 
         expect(await marks(dst)).toEqual(["wiki-marker"]);

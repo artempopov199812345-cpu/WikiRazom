@@ -13,6 +13,7 @@ import { WebhookDispatcher } from "./webhooks.js";
 import { markdownPoolFromEnv } from "./workers/markdown-pool.js";
 import { textPoolFromEnv } from "./workers/text-pool.js";
 import { RetentionJob } from "./retention.js";
+import { prepareFiles } from "./storage.js";
 import {
     claimPidFile,
     dataDirFromEnv,
@@ -66,6 +67,7 @@ async function main(): Promise<void> {
     // kept: the watcher below acts on it once the server is up.
     if (removeStaleShutdownRequest(dataDir)) console.log("Видалено застарілий запит на зупинку");
     const db = await openDb();
+    await prepareFiles(db);
     const closeSemantic = startSemantic(db);
     // The store comes before the studio: the studio takes its public address from general.publicUrl (database, then the
     // PUBLIC_URL variable). The studio reads that address once, so a change in the admin page applies after a restart.

@@ -1,11 +1,13 @@
+import { existsSync } from "node:fs";
 import http from "node:http";
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { allowDirectAgentWrites } from "./helpers/agent-policy.js";
 import { hashPassword, agentFromToken } from "../src/auth.js";
-import { checkUpload, contentDisposition, sanitizeFileName } from "../src/attachments.js";
+import { checkUpload, contentDisposition, sanitizeFileName, sha256Hex } from "../src/attachments.js";
 import type { AttachmentDto, Services, SpaceDto } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
+import { filePath } from "../src/files.js";
 import { buildApp } from "../src/http.js";
 import { normalizeMarkdown } from "../src/markdown.js";
 import { flushSearchIndex } from "../src/search/indexer.js";
@@ -101,7 +103,8 @@ describe("attachments: services", () => {
             process.env.WIKI_SCAN = "unavailable";
             await expect(upload(editor,id,"file.txt","text/plain",bytes)).rejects.toMatchObject({status:503});
             expect(await svc.listAttachments(editor,id)).toHaveLength(0);
-            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE data=$1",[bytes])).toEqual({n:0});
+            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE sha256=$1",[sha256Hex(bytes)])).toEqual({n:0});
+            expect(existsSync(filePath(sha256Hex(bytes)))).toBe(false);
         } finally {
             if (old === undefined) delete process.env.WIKI_SCAN;
             else process.env.WIKI_SCAN = old;
@@ -120,13 +123,13 @@ describe("attachments: services", () => {
             expect(results.filter(r=>r.status==="fulfilled")).toHaveLength(1);
             const x=(await svc.listAttachments(a,p))[0];
             const y=await add(b,q);
-            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE data=$1",[file])).toEqual({n:1});
+            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE sha256=$1",[sha256Hex(file)])).toEqual({n:1});
             await expect(svc.getAttachment(b,x.id)).rejects.toMatchObject({status:404});
             await expect(svc.deleteAttachment(a,y.id)).rejects.toMatchObject({status:404});
             await svc.deleteAttachment(a,x.id);
             expect((await svc.getAttachment(b,y.id)).data).toEqual(file);
             await svc.deleteAttachment(b,y.id);
-            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE data=$1",[file])).toEqual({n:0});
+            expect(await db.one("SELECT count(*)::int n FROM attachment_blobs WHERE sha256=$1",[sha256Hex(file)])).toEqual({n:0});
         }finally{if(old===undefined)delete process.env.WIKI_SPACE_BYTES;else process.env.WIKI_SPACE_BYTES=old;}
     });
     it("editor uploads, lists and downloads the same bytes; audit records the upload", async () => {

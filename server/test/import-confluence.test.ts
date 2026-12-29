@@ -837,6 +837,18 @@ describe("Confluence import files", () => {
         }
     });
 
+    it("tries a file again in the next run when the disk was full", async () => {
+        const file = { id: "fa4", pageId: "fl1", title: "later.png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 4]), mediaType: "image/png" };
+        fake.attachments.push(file);
+        process.env.WIKI_STORAGE_RESERVE_BYTES = String(Number.MAX_SAFE_INTEGER);
+        try {
+            expect((await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли").attachments.refused.map((refused) => refused.fileName)).toContain("later.png");
+        } finally {
+            delete process.env.WIKI_STORAGE_RESERVE_BYTES;
+        }
+        expect((await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли")).toMatchObject({ action: "updated", attachments: { imported: 1 } });
+    });
+
     it("writes the page again after a run that took a new file version in and failed before the page text", async () => {
         const page = (await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли").targetId!;
         Object.assign(fake.attachments.find((file) => file.id === "fa1")!, { version: 2, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2, 2]) });

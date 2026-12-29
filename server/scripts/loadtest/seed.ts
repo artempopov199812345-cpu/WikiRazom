@@ -517,7 +517,7 @@ export async function seedDatabase(db: Db, opts: SeedOptions, log: (msg: string)
     for (let i = 0; i < opts.attachments; i++) {
         const p = pick(pages);
         const data = makePng(i);
-        await db.query("INSERT INTO attachment_blobs VALUES ($1,$2) ON CONFLICT DO NOTHING",[createHash("sha256").update(data).digest("hex"),data]);
+        await db.query("INSERT INTO attachment_blobs (sha256,data,size_bytes) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",[createHash("sha256").update(data).digest("hex"),data,data.length]);
         await db.query(
             `INSERT INTO attachments (id, page_id, file_name, mime_type, size_bytes, sha256, data, uploaded_by_type, uploaded_by_id, created_at)
              VALUES ($1, $2, $3, 'image/png', $4, $5, $6, 'user', $7, $8)`,

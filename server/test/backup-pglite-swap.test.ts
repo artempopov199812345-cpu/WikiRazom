@@ -156,7 +156,7 @@ describe("PGlite restore swap", () => {
             faults.rm = (path) => path === previous;
 
             const result = await restore({ target: pglite(dst), in: archive, force: true });
-            expect(result.archive).toBe("wikirazom-v2");
+            expect(result.archive).toBe("wikirazom-v3");
             expect(warn).toHaveBeenCalledWith(expect.stringContaining(previous));
             expect(existsSync(join(dst, SENTINEL_FILE))).toBe(false);
             expect(existsSync(join(dst, "PG_VERSION"))).toBe(true);

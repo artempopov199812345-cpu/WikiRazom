@@ -262,7 +262,7 @@ describe.skipIf(skipPg)("backup/restore: PostgreSQL", () => {
         const file = join(dir, "pg.dump");
         const made = await backup({ target: { kind: "postgres", url: srcUrl }, out: file, pgBin: pgDumpDir });
         expect(made.format).toBe("pg-custom");
-        expect(made.archive).toBe("wikirazom-v2");
+        expect(made.archive).toBe("wikirazom-v3");
         const entries = readTar(gunzipSync(readFileSync(file)));
         expect(entries.get("db/wikirazom.dump")?.subarray(0, 5).toString("latin1")).toBe("PGDMP");
 

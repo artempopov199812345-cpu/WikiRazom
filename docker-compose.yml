@@ -13,7 +13,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U wikirazom -d wikirazom"]
+      test: [ "CMD-SHELL", "pg_isready -U wikirazom -d wikirazom" ]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -24,8 +24,6 @@ services:
       context: .
       dockerfile: server/Dockerfile
     restart: unless-stopped
-    # Docker sends SIGKILL after 10 s by default. The server's stop takes up to 15 s (the 10 s drain, then the hard stop at
-    # 15 s, see index.ts), so the grace period must be longer than that.
     stop_grace_period: 20s
     depends_on:
       postgres:
@@ -34,10 +32,9 @@ services:
       DATABASE_URL: postgres://wikirazom:${POSTGRES_PASSWORD}@postgres:5432/wikirazom
       PORT: "3000"
       STUDIO_DATA_DIR: /app/data/studio
-      # Публічна адреса: посилання студії, вебхуки студії й документація для агентів беруть її звідси. Без неї були б localhost.
+      WIKI_FILES_DIR: /app/files
+      WIKI_STORAGE_RESERVE_BYTES: ${WIKI_STORAGE_RESERVE_BYTES:-}
       PUBLIC_URL: ${PUBLIC_URL:?Задайте PUBLIC_URL у файлі .env (https-адреса вікі)}
-      # Часовий пояс процесу: від нього залежить година дайджесту (Dockerfile без TZ, тож типово був би UTC). Змінна APP_TZ,
-      # а не TZ: TZ з оболонки хоста перебила б це типове значення.
       TZ: ${APP_TZ:-Europe/Kyiv}
       COOKIE_SECURE: ${COOKIE_SECURE:-}
       WIKI_OIDC_ISSUER: ${WIKI_OIDC_ISSUER:-}
@@ -46,13 +43,11 @@ services:
       WIKI_STORAGE_BYTES: ${WIKI_STORAGE_BYTES:-}
       WIKI_SPACE_BYTES: ${WIKI_SPACE_BYTES:-}
       WIKI_SCAN: ${WIKI_SCAN:-}
-      # Ключ шифрування секретів налаштувань (необов'язково). Порожнє значення означає «ключ з settings.key у томі».
-      # Перенесіть наявний ключ у .env, щоб він не жив лише в томі (див. «Резервне копіювання» у README).
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
-      # Оболонку сайту (index.html) сервер бере з контейнера web і додає до неї свої заголовки та картки посилань.
       WEB_SHELL_URL: http://web:8081/index.html
     volumes:
       - appdata:/app/data
+      - files:/app/files
     # Прямий доступ до API для інших сервісів на цьому ж сервері, в обхід контейнера сайту.
     ports:
       - "127.0.0.1:${SERVER_PORT:-3001}:3000"
@@ -80,3 +75,4 @@ services:
 volumes:
   pgdata:
   appdata:
+  files:

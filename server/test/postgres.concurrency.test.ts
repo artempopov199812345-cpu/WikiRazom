@@ -10,12 +10,14 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createSession, hashPassword } from "../src/auth.js";
+import { sha256Hex } from "../src/attachments.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
+import { isIntact } from "../src/files.js";
 import { purgeExpired } from "../src/retention.js";
 import { createServices } from "../src/services.js";
 import { createSettingsStore } from "../src/settings/index.js";
-import { lockBlobs } from "../src/storage.js";
+import { lockBlobs, moveFilesToDisk, storeBlob, sweepFiles } from "../src/storage.js";
 import type { Actor } from "../src/types.js";
 import { initdbArgs } from "../scripts/pg-initdb.js";
 
@@ -216,5 +218,54 @@ describe.skipIf(skip)("PostgreSQL concurrency", () => {
         expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
         const tree = await svc.getTree(admin, sp.id);
         expect(tree.filter((n) => n.title === "Нова")).toHaveLength(1);
+    });
+
+    it("does not delete an unused file that is being attached again", async () => {
+        const folder = process.env.WIKI_FILES_DIR;
+        process.env.WIKI_FILES_DIR = join(dir, "files-again");
+        try {
+            const sp = await svc.createSpace(admin, { key: "again", name: "Знову" });
+            const page = await svc.createPage(admin, { spaceId: sp.id, title: "Файл", contentMd: "текст" });
+            const data = Buffer.from("Той самий файл");
+            const hash = sha256Hex(data);
+            const old = await svc.uploadAttachment(admin, page.id, { fileName: "f.txt", mimeType: "text/plain", data });
+            await svc.deleteAttachment(admin, old.id);
+            await sweepFiles(db);
+            let sweep: Promise<number> | undefined;
+            await db.tx(async (t) => {
+                await storeBlob(t, page.id, hash, data);
+                sweep = sweepFiles(db, { now: new Date(Date.now() + 8 * 86_400_000) });
+                await delay(500);
+            });
+            expect(await sweep).toBe(0);
+            expect(await isIntact(hash)).toBe(true);
+            await db.query("DELETE FROM attachment_blobs WHERE sha256 = $1", [hash]);
+        } finally {
+            process.env.WIKI_FILES_DIR = folder;
+        }
+    });
+
+    it("keeps every attached file on disk while equal ones are attached, deleted, moved and swept at once", async () => {
+        const folder = process.env.WIKI_FILES_DIR;
+        process.env.WIKI_FILES_DIR = join(dir, "files");
+        try {
+            const sp = await svc.createSpace(admin, { key: "files", name: "Файли" });
+            const page = await svc.createPage(admin, { spaceId: sp.id, title: "Файли", contentMd: "текст" });
+            const upload = (n: number) => svc.uploadAttachment(admin, page.id, { fileName: "f.txt", mimeType: "text/plain", data: Buffer.from(`Вміст ${n % 3}`) });
+            for (let round = 0; round < 8; round++) {
+                const old = await Promise.all([0, 1, 2].map(upload));
+                // Listed as unused long ago: the next sweep may delete whatever is unused at that moment.
+                await Promise.all(old.map((file) => svc.deleteAttachment(admin, file.id)));
+                await sweepFiles(db);
+                await db.query("UPDATE attachment_blobs SET data = convert_to('Вміст 0', 'UTF8') WHERE sha256 = encode(sha256(convert_to('Вміст 0', 'UTF8')), 'hex')");
+                await Promise.all([sweepFiles(db, { now: new Date(Date.now() + 8 * 86_400_000) }), moveFilesToDisk(db), ...[0, 1, 2, 3, 4, 5].map(upload)]);
+                const live = await svc.listAttachments(admin, page.id);
+                expect(live).toHaveLength(6);
+                for (const file of live) expect(Buffer.from((await svc.getAttachment(admin, file.id)).data).toString()).toMatch(/^Вміст [012]$/);
+                await Promise.all(live.map((file) => svc.deleteAttachment(admin, file.id)));
+            }
+        } finally {
+            process.env.WIKI_FILES_DIR = folder;
+        }
     });
 });

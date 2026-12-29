@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { UNUSED_FILE_DAYS } from "../src/storage.js";
 import { FIELDS } from "../src/settings/registry.js";
 
 const README = readFileSync(new URL("../../README.uk.md", import.meta.url), "utf8");
@@ -85,16 +86,16 @@ describe("README attachments bullet matches the shipped feature", () => {
         expect(listed.slice().sort()).toEqual(defaults.map((mime) => README_LABEL_BY_MIME[mime]).sort());
     });
 
-    it("says the bytes are stored in the attachments table, so the backup holds them", () => {
+    it("says the bytes are on disk, apart from the database, and where that is explained", () => {
         const bullet = attachmentsBullet();
-        expect(bullet).toContain("`attachments`");
-        expect(bullet).toMatch(/резервн\S* копі\S* містить/);
+        expect(bullet).toMatch(/вміст на диску/);
+        expect(bullet).toContain("docs/file-storage.md");
     });
 
-    it("says each upload is read into memory whole, and that a deleted file's bytes stay until the page is purged", () => {
+    it("says each upload is read into memory whole, and how long a deleted file's bytes stay", () => {
         const bullet = attachmentsBullet();
         expect(bullet).toMatch(/читається в пам'ять цілком/);
-        expect(bullet).toMatch(/Видалення м'яке/);
+        expect(bullet).toContain(`через ${UNUSED_FILE_DAYS} днів`);
         expect(bullet).toContain("`data.trashRetentionDays`");
     });
 });

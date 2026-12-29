@@ -1,11 +1,12 @@
 /**
- * Backup and restore for both database modes, plus the diagram studio's data, in one archive.
+ * Backup and restore for both database modes, plus the attached files and the diagram studio's data, in one archive.
  * The CLIs live in backup.ts and restore.ts; the test suite (test/backup.test.ts) imports this module directly.
  *
- * Archive format v2 (wikirazom-backup): gzip of a ustar tar with these entries:
+ * Archive format v3 (wikirazom-backup): gzip of a ustar tar with these entries:
  *   manifest.json                 format, version, time, database kind, studio contents
  *   db/pglite.tar.gz              PGlite dumpDataDir() (PGlite mode), or
  *   db/wikirazom.dump             pg_dump --format=custom (PostgreSQL mode)
+ *   files/<ab>/<sha256>           attached files, those the dumped database names
  *   studio/studio.db              consistent snapshot of the studio database (VACUUM INTO)
  *   studio/webhooks.json          studio webhook settings, when present
  *   studio/settings.json          studio digest settings (schedule, channels), when present
@@ -14,7 +15,8 @@
  * auth.json (studio accounts are managed by the wiki now) and its .bak / .corrupt-* copies, backups/
  * (the studio's own copies), any *.tmp file, audit.ndjson, the legacy db.json / journal.ndjson, and
  * studio.db-wal / studio.db-shm (their committed content is already inside the studio.db snapshot).
- * Older archives (a bare PGlite gzip tar, or a bare pg_dump file) are still accepted by restore.
+ * Older archives are still accepted by restore: v2, whose database holds the files, a bare PGlite gzip tar and a bare
+ * pg_dump file. Restored files are added to the folder of files before the database, and nothing in it is replaced.
  *
  * Restore order and guarantees:
  *   1. Read and verify the whole archive: gzip, tar (checksums, no truncation, no duplicate names, no links or
@@ -40,15 +42,16 @@ import { pipeline } from "node:stream/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { createGzip } from "node:zlib";
 import { verifyStudioFile } from "./backup-studio.js";
-import { unpack, prefix, type StagedEntry } from "./backup-stream.js";
+import { FILES, hasChecksum, unpack, prefix, type StagedEntry } from "./backup-stream.js";
 import { type TarEntry, tarHeader } from "./tar.js";
+import { fileExists, filePath, isFileName, saveFile } from "../src/files.js";
 import { PID_FILE, isHolderAlive, readPidFile } from "../src/stop-channel.js";
 
 export type Target = { kind: "pglite"; dir: string } | { kind: "postgres"; url: string };
 export type DbFormat = "pglite-tar.gz" | "pg-custom";
 
 export const ARCHIVE_FORMAT = "wikirazom-backup";
-export const ARCHIVE_VERSION = 2;
+export const ARCHIVE_VERSION = 3;
 const MANIFEST = "manifest.json";
 const MANIFEST_MAX_BYTES = 64 * 1024 ** 2;
 const PG_DUMP_MAGIC = "PGDMP";
@@ -62,14 +65,18 @@ export interface BackupResult {
     bytes: number;
     /** Database part of the archive. */
     format: DbFormat;
-    archive: "wikirazom-v2";
+    archive: `wikirazom-v${number}`;
+    /** Attached files in the archive, how many of them are damaged, and how many the database names that are not on disk. */
+    files: { count: number; damaged: number; missing: number };
     studio: { included: boolean; files: number };
 }
 
 export interface RestoreResult {
     target: string;
     format: DbFormat;
-    archive: "wikirazom-v2" | "legacy";
+    archive: `wikirazom-v${number}` | "legacy";
+    /** Damaged ones were damaged before the backup and are left out. */
+    files: { restored: number; damaged: number };
     studio: { restored: boolean; files: number };
 }
 
@@ -131,12 +138,12 @@ function damaged(detail: string): Error {
 type BackupPart = TarEntry | { name: string; path: string };
 
 // Потокова передача дампа і вкладень без одночасного утримання tar та gzip в оперативній пам’яті.
-async function* archiveParts(entries: BackupPart[], manifest: object) {
+async function* archiveParts(entries: BackupPart[], manifest: object, damagedFiles: string[]) {
     const studioSha256: Record<string, string> = {};
     for (const entry of entries) {
         const size = "data" in entry ? entry.data.length : statSync(entry.path).size;
         yield tarHeader(entry.name, size);
-        const hash = entry.name.startsWith("studio/files/") ? createHash("sha256") : undefined;
+        const hash = hasChecksum(entry.name) ? createHash("sha256") : undefined;
         if ("data" in entry) {
             hash?.update(entry.data);
             yield entry.data;
@@ -149,7 +156,10 @@ async function* archiveParts(entries: BackupPart[], manifest: object) {
             }
             if (written !== size) throw new Error("Файл змінився під час копіювання: " + entry.name);
         }
-        if (hash) studioSha256[entry.name] = hash.digest("hex");
+        const sha256 = hash?.digest("hex");
+        if (entry.name.startsWith(FILES)) {
+            if (sha256 !== basename(entry.name)) damagedFiles.push(entry.name);
+        } else if (sha256) studioSha256[entry.name] = sha256;
         if (size % 512) yield Buffer.alloc(512 - size % 512);
     }
     // Маніфест пишемо останнім, щоб рахувати SHA-256 без повторного читання вкладень.
@@ -161,7 +171,7 @@ async function* archiveParts(entries: BackupPart[], manifest: object) {
     yield Buffer.alloc(1024);
 }
 
-export async function backup(opts: { target: Target; out: string; pgBin?: string; studioDir?: string | null }): Promise<BackupResult> {
+export async function backup(opts: { target: Target; out: string; pgBin?: string; studioDir?: string | null; filesDir?: string | null }): Promise<BackupResult> {
     const out = resolve(opts.out);
     mkdirSync(dirname(out), { recursive: true });
     // The new archive is written beside the final path and renamed only after success, so a failed run
@@ -171,6 +181,7 @@ export async function backup(opts: { target: Target; out: string; pgBin?: string
     try {
         const entries: BackupPart[] = [];
         let dbFormat: DbFormat;
+        let named: string[];
         if (opts.target.kind === "pglite") {
             const dir = resolve(opts.target.dir);
             if (existsSync(dir) && !statSync(dir).isDirectory()) {
@@ -178,16 +189,26 @@ export async function backup(opts: { target: Target; out: string; pgBin?: string
             }
             if (!existsSync(join(dir, "PG_VERSION"))) throw new Error(`У каталозі ${dir} немає бази PGlite. Перевірте PGLITE_DIR.`);
             assertNoRunningServer(dir);
-            const blob = await dumpPglite(dir);
-            entries.push({ name: "db/pglite.tar.gz", data: Buffer.from(await blob.arrayBuffer()) });
+            const dump = await dumpPglite(dir);
+            entries.push({ name: "db/pglite.tar.gz", data: Buffer.from(await dump.blob.arrayBuffer()) });
+            named = dump.files;
             dbFormat = "pglite-tar.gz";
         } else {
             const bin = findPgBin("pg_dump", opts.pgBin);
-            await run(bin, ["--format=custom", "--no-owner", "--no-acl", "--file", dumpFile, "--dbname", opts.target.url]);
+            const { url } = opts.target;
+            named = await withPostgres(url, async (query) => {
+                // The dump and the list of files are of the same moment, whatever people do in the wiki meanwhile.
+                await query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+                const snapshot = (await query("SELECT pg_export_snapshot() AS id")).rows[0].id;
+                await run(bin, ["--format=custom", "--no-owner", "--no-acl", `--snapshot=${snapshot}`, "--file", dumpFile, "--dbname", url]);
+                return filesOnDisk(query);
+            });
             entries.push({ name: "db/wikirazom.dump", path: dumpFile });
             dbFormat = "pg-custom";
         }
 
+        const files = opts.filesDir ? await collectFiles(resolve(opts.filesDir), named) : [];
+        entries.push(...files);
         const studio = opts.studioDir ? await collectStudio(resolve(opts.studioDir)) : { entries: [], files: 0 };
         entries.push(...studio.entries);
         const manifest = {
@@ -195,16 +216,22 @@ export async function backup(opts: { target: Target; out: string; pgBin?: string
             version: ARCHIVE_VERSION,
             createdAt: new Date().toISOString(),
             database: { kind: opts.target.kind === "pglite" ? "pglite" : "postgres", format: dbFormat },
+            files: files.length,
             studio: { included: studio.entries.length > 0, files: studio.files },
         };
 
-        await pipeline(archiveParts(entries, manifest), createGzip({ level: 6 }), createWriteStream(tmp, { flags: "wx" }));
-        renameSync(tmp, out);
+        const damagedFiles: string[] = [];
+        await pipeline(archiveParts(entries, manifest, damagedFiles), createGzip({ level: 6 }), createWriteStream(tmp, { flags: "wx" }));
+        const missing = named.length - files.length;
+        // An archive without some of the files is kept, but not in place of an earlier one that may have them.
+        const path = missing + damagedFiles.length > 0 ? `${out}.incomplete` : out;
+        renameSync(tmp, path);
         return {
-            path: out,
-            bytes: statSync(out).size,
+            path,
+            bytes: statSync(path).size,
             format: dbFormat,
-            archive: "wikirazom-v2",
+            archive: `wikirazom-v${ARCHIVE_VERSION}`,
+            files: { count: files.length, damaged: damagedFiles.length, missing },
             studio: { included: manifest.studio.included, files: studio.files },
         };
     } catch (err) {
@@ -213,6 +240,24 @@ export async function backup(opts: { target: Target; out: string; pgBin?: string
     } finally {
         rmSync(dumpFile, { force: true });
     }
+}
+
+/** Those of the named files that are on disk, by the name each has in the archive. */
+async function collectFiles(dir: string, named: string[]): Promise<{ name: string; path: string }[]> {
+    const files: { name: string; path: string }[] = [];
+    for (const hash of named) {
+        const path = filePath(hash, dir);
+        if (await fileExists(path)) files.push({ name: fileEntry(hash), path });
+    }
+    return files;
+}
+
+type Query = (sql: string) => Promise<{ rows: any[] }>;
+
+/** The files a database expects on disk. Databases of earlier versions hold the bytes themselves, or have no such table. */
+async function filesOnDisk(query: Query): Promise<string[]> {
+    if (!(await query("SELECT to_regclass('attachment_blobs') AS name")).rows[0].name) return [];
+    return (await query("SELECT sha256 FROM attachment_blobs WHERE data IS NULL")).rows.map((row) => row.sha256);
 }
 
 function isRegularFile(path: string): boolean {
@@ -290,6 +335,7 @@ interface RestoreOpts {
     force?: boolean;
     pgBin?: string;
     studioDir?: string | null;
+    filesDir?: string | null;
 }
 
 export async function restore(opts: RestoreOpts): Promise<RestoreResult> {
@@ -334,6 +380,8 @@ async function restoreArchive(entries: Map<string, StagedEntry>, opts: RestoreOp
         );
     }
     const studio = studioPlan(entries, manifest);
+    const files = filesPlan(entries, manifest);
+    const intact = files.filter((file) => file.intact);
     const dbEntry = kind === "pglite" ? "db/pglite.tar.gz" : "db/wikirazom.dump";
     const dbData = entries.get(dbEntry);
     if (!dbData) throw damaged(`у бекапі немає ${dbEntry}`);
@@ -346,6 +394,7 @@ async function restoreArchive(entries: Map<string, StagedEntry>, opts: RestoreOp
     if (studio && !opts.studioDir) {
         throw new Error("Бекап містить дані студії схем, але каталог студії не задано (STUDIO_DATA_DIR).");
     }
+    if (files.length > 0 && !opts.filesDir) throw new Error("Бекап містить файли вікі, але теку для них не задано (WIKI_FILES_DIR).");
 
     // Preflight: every target is checked before the first byte is written.
     if (opts.target.kind === "pglite") {
@@ -355,6 +404,12 @@ async function restoreArchive(entries: Map<string, StagedEntry>, opts: RestoreOp
     }
     const studioDir = studio ? resolve(opts.studioDir!) : null;
     if (studio && studioDir) assertStudioFree(studioDir, opts.force);
+    const filesDir = files.length > 0 ? resolve(opts.filesDir!) : null;
+    if (filesDir) {
+        assertDirUsable(filesDir, "Тека файлів");
+        // Before the database, so that it never names a file that is not there. Should it fail, these are unused files at most.
+        for (const { hash, path } of intact) await saveFile(hash, readFileSync(path), filesDir);
+    }
 
     // The studio is prepared first: if that fails, the database has not been touched.
     const staging = studio && studioDir ? await stageStudio(studioDir, studio.files) : null;
@@ -382,7 +437,8 @@ async function restoreArchive(entries: Map<string, StagedEntry>, opts: RestoreOp
     return {
         target: describeTarget(opts.target),
         format: manifest.database.format,
-        archive: "wikirazom-v2",
+        archive: `wikirazom-v${manifest.version}`,
+        files: { restored: intact.length, damaged: files.length - intact.length },
         studio: { restored: studio !== null, files: studio?.attachments ?? 0 },
     };
 }
@@ -402,6 +458,9 @@ async function verifySqliteFiles(dir: string) {
 }
 
 function parseManifest(data: Buffer): {
+    version: number;
+    /** Absent before v3: the database held the files. */
+    files?: number;
     studioSha256?: Record<string, string>;
     database: { kind: "pglite" | "postgres"; format: DbFormat };
     studio: { included: boolean; files: number };
@@ -420,6 +479,24 @@ function parseManifest(data: Buffer): {
         throw new Error("Пошкоджений manifest.json у бекапі: немає опису студії схем.");
     }
     return m;
+}
+
+const fileEntry = (hash: string): string => `${FILES}${hash.slice(0, 2)}/${hash}`;
+
+/**
+ * The attached files of an archive, checked against the manifest. The archive itself is whole by now, so a file that does not
+ * match its name, which is its checksum, was damaged on the disk it came from: no reason to lose the rest.
+ */
+function filesPlan(entries: Map<string, StagedEntry>, manifest: ReturnType<typeof parseManifest>): { hash: string; path: string; intact: boolean }[] {
+    const files = [...entries].filter(([name]) => name.startsWith(FILES)).map(([name, { path, sha256 }]) => {
+        const hash = name.slice(name.lastIndexOf("/") + 1);
+        if (!isFileName(hash) || name !== fileEntry(hash)) throw new Error(`Невідомий файл у бекапі: ${name}. Нічого не відновлено.`);
+        return { hash, path, intact: sha256 === hash };
+    });
+    if (files.length !== (manifest.files ?? 0)) {
+        throw new Error(`Архів несумісний: маніфест називає файлів вікі ${manifest.files ?? 0}, а в архіві ${files.length}. Нічого не відновлено.`);
+    }
+    return files;
 }
 
 /**
@@ -674,7 +751,7 @@ async function restoreLegacyPglite(opts: { target: Target; force?: boolean }, in
     const dir = resolve(opts.target.dir);
     assertPgliteFree(dir, opts.force);
     await restorePgliteData(dir, input);
-    return { target: dir, format: "pglite-tar.gz", archive: "legacy", studio: { restored: false, files: 0 } };
+    return { target: dir, format: "pglite-tar.gz", archive: "legacy", files: { restored: 0, damaged: 0 }, studio: { restored: false, files: 0 } };
 }
 
 async function restoreLegacyPostgres(opts: { target: Target; force?: boolean; pgBin?: string }, input: string): Promise<RestoreResult> {
@@ -685,19 +762,20 @@ async function restoreLegacyPostgres(opts: { target: Target; force?: boolean; pg
         throw new Error("База PostgreSQL не порожня. Щоб перезаписати її, додайте --force (pg_restore --clean --if-exists; об'єкти, яких немає в бекапі, лишаються).");
     }
     await restorePostgresDump(opts.target.url, input, opts.pgBin);
-    return { target: "PostgreSQL (DATABASE_URL)", format: "pg-custom", archive: "legacy", studio: { restored: false, files: 0 } };
+    return { target: "PostgreSQL (DATABASE_URL)", format: "pg-custom", archive: "legacy", files: { restored: 0, damaged: 0 }, studio: { restored: false, files: 0 } };
 }
 
 /* ---------- shared helpers ---------- */
 
-async function dumpPglite(dir: string): Promise<Blob | File> {
+async function dumpPglite(dir: string): Promise<{ blob: Blob | File; files: string[] }> {
     const { PGlite } = await import("@electric-sql/pglite");
     const { pg_trgm } = await import("@electric-sql/pglite/contrib/pg_trgm");
     const pg = new PGlite(dir, { extensions: { pg_trgm } });
     try {
         await pg.waitReady;
         await pg.exec("CHECKPOINT");
-        return await pg.dumpDataDir("gzip");
+        const files = await filesOnDisk((sql) => pg.query<any>(sql));
+        return { blob: await pg.dumpDataDir("gzip"), files };
     } finally {
         await pg.close();
     }
@@ -715,19 +793,22 @@ async function loadPglite(dir: string, blob: Blob): Promise<void> {
     }
 }
 
-async function pgIsEmpty(url: string): Promise<boolean> {
+async function withPostgres<T>(url: string, run: (query: Query) => Promise<T>): Promise<T> {
     const { default: pg } = await import("pg");
     const client = new pg.Client({ connectionString: url });
     await client.connect();
     try {
-        const { rows } = await client.query<{ n: number }>(
-            "SELECT COUNT(*)::int AS n FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')",
-        );
-        return Number(rows[0]?.n ?? 0) === 0;
+        return await run((sql) => client.query(sql));
     } finally {
         await client.end();
     }
 }
+
+const pgIsEmpty = (url: string): Promise<boolean> =>
+    withPostgres(url, async (query) => {
+        const { rows } = await query("SELECT COUNT(*)::int AS n FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema')");
+        return Number(rows[0]?.n ?? 0) === 0;
+    });
 
 /** Runs a PostgreSQL tool without a shell. stderr is kept for the error message; the URL is never printed. */
 function run(cmd: string, args: string[]): Promise<void> {

@@ -225,7 +225,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_ts_idx ON audit_log(ts DESC);
 
--- Attachments: file bytes live in the database, so one dump covers pages and files.
+-- Attachments. The bytes are on disk under their SHA-256 (files.ts); a backup needs the database and that folder.
 -- Access is decided by the page; a soft-deleted row is kept for audit only.
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
@@ -242,9 +242,14 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE TABLE IF NOT EXISTS attachment_blobs (
     sha256 TEXT PRIMARY KEY,
-    data BYTEA NOT NULL,
+    data BYTEA,
+    size_bytes INTEGER,
     CHECK (sha256=encode(sha256(data),'hex'))
 );
+-- Earlier versions kept the bytes in "data". moveFilesToDisk (storage.ts) empties it and fills size_bytes: an UPDATE of the
+-- whole table here would read and hash every file at the start.
+ALTER TABLE attachment_blobs ALTER COLUMN data DROP NOT NULL;
+ALTER TABLE attachment_blobs ADD COLUMN IF NOT EXISTS size_bytes INTEGER;
 CREATE INDEX IF NOT EXISTS attachments_digest_idx ON attachments(sha256);
 CREATE INDEX IF NOT EXISTS attachments_page_idx ON attachments(page_id);
 

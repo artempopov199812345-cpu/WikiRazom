@@ -235,6 +235,12 @@ export interface AttachmentFileDto extends AttachmentDto {
     data: Uint8Array; // file bytes; only getAttachment returns them (never over MCP)
 }
 
+/** Where the bytes of a file are on the server's disk, or the bytes themselves. */
+export type FileContent = { path: string } | { data: Uint8Array };
+
+/** An attachment to be sent. A path is the server's own: it never leaves it. */
+export type OpenAttachmentDto = AttachmentDto & { content: FileContent };
+
 /**
  * The text a comment is about. `blockId` is null when an agent quotes text without naming a block; `quote` is 1-300
  * characters after cleaning (see cleanAnchorQuote in services.ts).
@@ -439,7 +445,8 @@ export interface Services {
     // upload and delete need "edit" on the page, list and download need "read". Unreadable page -> 404.
     uploadAttachment(a: Actor, pageId: string, i: { fileName: string; mimeType: string; data: Uint8Array }): Promise<AttachmentDto>;
     listAttachments(a: Actor, pageId: string): Promise<AttachmentDto[]>;
-    getAttachment(a: Actor, id: string): Promise<AttachmentFileDto>;
+    getAttachment(a: Actor, id: string): Promise<AttachmentFileDto>; // whole in memory
+    openAttachment(a: Actor, id: string): Promise<OpenAttachmentDto>; // the same access, for a download
     deleteAttachment(a: Actor, id: string): Promise<void>; // soft delete
 
     // ---- search (full text + trigram on title), readable pages only

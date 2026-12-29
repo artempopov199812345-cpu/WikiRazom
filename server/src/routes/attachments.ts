@@ -1,9 +1,12 @@
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import { basename, dirname } from "node:path";
+import type { Readable } from "node:stream";
+import send from "@fastify/send";
+import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { contentDisposition, isInlineType, maxUploadBytes, NON_IMAGE_CSP, responseContentType, formatSize } from "../attachments.js";
 import { toolAllowed } from "../permissions.js";
 import { actorOf, type RouteCtx } from "./shared.js";
 import { settingsFor } from "../settings/store.js";
-import { type Actor, AppError, atLeast, badRequest, forbidden } from "../types.js";
+import { type Actor, AppError, atLeast, badRequest, forbidden, notFound } from "../types.js";
 
 interface PageIdRoute {
     Params: { id: string };
@@ -36,24 +39,34 @@ export function registerAttachmentRoutes(app: FastifyInstance, { db, services }:
     });
 
     app.get<AttachmentIdRoute>("/api/attachments/:id", async (req, reply) => {
-        const file = await services.getAttachment(actorOf(req), req.params.id);
-        const inline = isInlineType(file.mimeType);
+        const file = await services.openAttachment(actorOf(req), req.params.id);
+        const body = "data" in file.content ? file.content.data : await streamFile(req, reply, file.content.path);
         reply
             .header("Content-Type", responseContentType(file.mimeType))
-            .header("Content-Length", file.data.byteLength)
-            .header("Content-Disposition", contentDisposition(file.fileName, inline))
+            .header("Content-Disposition", contentDisposition(file.fileName, isInlineType(file.mimeType)))
             .header("X-Content-Type-Options", "nosniff")
             .header("Cache-Control", "private, max-age=3600");
         // Images render without extra rules; anything else must not run scripts or load outside resources.
         if (!file.mimeType.startsWith("image/")) reply.header("Content-Security-Policy", NON_IMAGE_CSP);
-        // The bytes are already a Buffer of this request: sending them as they are keeps one copy in memory, not three.
-        return reply.send(file.data);
+        return reply.send(body);
     });
 
     app.delete<AttachmentIdRoute>("/api/attachments/:id", async (req, reply) => {
         await services.deleteAttachment(actorOf(req), req.params.id);
         return reply.code(204).send();
     });
+}
+
+/** Streams a file, whole or the range asked for, and answers 304 to a browser that has it. */
+async function streamFile(req: FastifyRequest, reply: FastifyReply, path: string): Promise<Readable> {
+    const sent = await send(req.raw, basename(path), { root: dirname(path), cacheControl: false, contentType: false });
+    if (sent.type === "error") {
+        if (sent.statusCode === 404) throw notFound("Вкладення не знайдено");
+        reply.headers(sent.headers["Content-Range"] ? { "Content-Range": sent.headers["Content-Range"] } : {});
+        throw new AppError(sent.statusCode, "range", "Такої частини файлу немає");
+    }
+    reply.code(sent.statusCode).headers(sent.headers);
+    return sent.stream;
 }
 
 /**

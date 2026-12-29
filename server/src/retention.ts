@@ -1,4 +1,4 @@
-import { collectBlobs } from "./storage.js";
+import { collectBlobs, freeMovedSpace, moveFilesToDisk, sweepFiles } from "./storage.js";
 /**
  * Retention: removes what the retention settings and the server's own bookkeeping no longer need. One pass runs when the
  * server starts and then once a day (RetentionJob). Rows go in batches of PURGE_BATCH, so that other requests are not kept
@@ -10,6 +10,7 @@ import { collectBlobs } from "./storage.js";
  * Always:
  *   webhook_outbox             delivered rows older than DELIVERED_OUTBOX_DAYS. Each is a copy of an audit row for delivery.
  *   sessions                   rows whose expires_at has passed.
+ *   files on disk              those nothing has referred to for UNUSED_FILE_DAYS (storage.ts).
  */
 import type { Db } from "./db.js";
 import { lockSpaceTree } from "./services.js";
@@ -142,13 +143,34 @@ export class RetentionJob {
     }
 
     private async purge(): Promise<void> {
-        try {
-            const r = await purgeExpired(this.db, this.settings, { stop: () => this.stopping });
+        const stop = () => this.stopping;
+        await this.step(async () => {
+            const r = await purgeExpired(this.db, this.settings, { stop });
             if (r.auditRows + r.outboxRows + r.sessions + r.pages > 0) {
                 console.log(
                     `Очищення за строками зберігання: журнал дій ${r.auditRows}, події вебхуків ${r.outboxRows}, сесії ${r.sessions}, видалені сторінки ${r.pages}`,
                 );
             }
+        });
+        // Before the move: on a full disk it makes the room the move needs.
+        await this.step(async () => {
+            const swept = await sweepFiles(this.db, { stop });
+            if (swept > 0) console.log(`Видалено файлів, які вже ніде не використовуються: ${swept}`);
+        });
+        await this.step(async () => {
+            const moved = await moveFilesToDisk(this.db, stop);
+            if (moved > 0) console.log(`Перенесено файлів з бази на диск: ${moved}`);
+        });
+        await this.step(async () => {
+            if (await freeMovedSpace(this.db)) console.log("Місце перенесених файлів у базі звільнено");
+        });
+    }
+
+    /** One part of a pass. Its failure is logged and does not hold up the others. */
+    private async step(run: () => Promise<void>): Promise<void> {
+        if (this.stopping) return;
+        try {
+            await run();
         } catch (err) {
             console.error("[retention] очищення не вдалося:", err instanceof Error ? err.message : err);
         }

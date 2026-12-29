@@ -1,4 +1,6 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { configDefaults, defineConfig } from "vitest/config";
 
 /**
@@ -12,6 +14,13 @@ import { configDefaults, defineConfig } from "vitest/config";
  * needs a fresh module registry, or another file may already have loaded the real module; those files are found by
  * their text and run in "unit-isolated".
  */
+if (!process.env.WIKI_FILES_DIR) {
+    // Files attached in tests go to a folder of this run; the workers inherit the variable.
+    const files = mkdtempSync(join(tmpdir(), "wrz-test-files-"));
+    process.env.WIKI_FILES_DIR = files;
+    process.on("exit", () => rmSync(files, { recursive: true, force: true }));
+}
+
 const PERF = "test/perf-*.test.ts";
 const mocksModules = /\bvi\.(?:mock|doMock|unmock)\(/;
 const isolated = readdirSync(new URL("./test", import.meta.url))

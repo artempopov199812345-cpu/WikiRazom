@@ -7,11 +7,12 @@
  *
  * Inside `db.tx(async (t) => ...)` only `t` is used (PGlite is single-connection).
  */
+import { readFile } from "node:fs/promises";
 import { forgetComments } from "./import/sources.js";
 import { fileIdsIn, relinkCopy, syncLinks } from "./page-links.js";
 import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
-import { attachStored, collectBlobs, filesOf, lockBlobs, type StoredFile, storeBlob } from "./storage.js";
+import { attachStored, collectBlobs, filesOf, lockBlobs, type StoredFile, storeBlob, storedFile } from "./storage.js";
 import { checkUpload, sha256Hex } from "./attachments.js";
 import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash, sha256 } from "./auth.js";
 import { type Db, newId } from "./db.js";
@@ -3724,8 +3725,20 @@ async function attachmentMeta(db: Db, id: string): Promise<AttachmentRow> {
     return row;
 }
 
-function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments" | "getAttachment" | "deleteAttachment"> {
+function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments" | "getAttachment" | "openAttachment" | "deleteAttachment"> {
+    const openAttachment: Services["openAttachment"] = async (a, id) => {
+        const s = scope(db, a);
+        const meta = await attachmentMeta(db, id);
+        // An unreadable page answers exactly like a missing attachment, so the reply never shows that the page exists.
+        await readPage(s, meta.page_id).catch(() => {
+            throw notFound("Вкладення не знайдено");
+        });
+        return { ...(await attachmentDto(s, meta)), content: await storedFile(db, meta.sha256) };
+    };
+
     return {
+        openAttachment,
+
         async uploadAttachment(a, pageId, i) {
             requireTool(a, WRITE_TOOL.uploadAttachment);
             await settingsFor(db).ready;
@@ -3771,20 +3784,8 @@ function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments"
         },
 
         async getAttachment(a, id) {
-            const s = scope(db, a);
-            const meta = await attachmentMeta(db, id);
-            // An unreadable page answers exactly like a missing attachment, so the reply never shows that the page exists.
-            await readPage(s, meta.page_id).catch(() => {
-                throw notFound("Вкладення не знайдено");
-            });
-            // Live rows only: a file deleted since the metadata read is missing, not an empty download.
-            const bytes = await db.one<{ data: Uint8Array }>("SELECT b.data FROM attachments a JOIN attachment_blobs b USING(sha256) WHERE id = $1 AND deleted_at IS NULL", [id]);
-            if (!bytes) throw notFound("Вкладення не знайдено");
-            // A view over the bytes the driver returned, not a copy: each download holds one copy of the file in memory.
-            const raw = bytes.data;
-            const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-            const dto: AttachmentFileDto = { ...(await attachmentDto(s, meta)), data };
-            return dto;
+            const { content, ...file } = await openAttachment(a, id);
+            return { ...file, data: "data" in content ? content.data : await readFile(content.path) };
         },
 
         async deleteAttachment(a, id) {

@@ -618,8 +618,8 @@ class ConfluenceImport {
                 // A refused file stays reachable: the page links to the original.
                 item.report.attachments.refused.push({ fileName: file.title, reason: missing ? FILE_MISSING : errorText(error) });
                 files.set(file.title, this.client.webUrl(file._links?.download));
-                // A refusal by the wiki (type, size, antivirus) or a file Confluence lost is remembered; a network failure is tried again next run.
-                if (error instanceof AppError || missing) await this.sources.save({ kind: "attachment", sourceId: file.id, targetId: REFUSED, sourceVersion: file.version?.number ?? null, targetVersion: null, sourceUrl: this.client.webUrl(file._links?.download) });
+                // A refusal by the wiki (type, size, antivirus) or a file Confluence lost is remembered; a network failure or a full disk is tried again next run.
+                if ((error instanceof AppError && error.status < 500) || missing) await this.sources.save({ kind: "attachment", sourceId: file.id, targetId: REFUSED, sourceVersion: file.version?.number ?? null, targetVersion: null, sourceUrl: this.client.webUrl(file._links?.download) });
                 continue;
             }
             // A database failure is not a file refusal. Roll back the unfinished page instead of publishing a fallback link.
