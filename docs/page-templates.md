@@ -16,11 +16,11 @@ A template is the text of a sample page, offered when someone creates a page.
 
 ## Files
 
-A template keeps the files its text shows, so it still works after the sample page is deleted. A file attached to another
-page is kept too, if the author of the template can read that page. Table `page_templates` lists
-them with their hashes in `files`, and `collectBlobs` (`server/src/storage.ts`) keeps the bytes a template needs. Each page
-made from the template gets files of its own that share those bytes and count towards the quota of its space. Studio diagrams
-are links: the page shows the same diagram, to those who may see it.
+A template keeps the files of the sample page that its text shows, so it still works after the page is deleted. A file
+attached to another page is not taken along: the link to it stays and opens for those who can read that page. Table
+`page_templates` lists the files with their hashes in `files`, and `collectBlobs` (`server/src/storage.ts`) keeps the bytes a
+template needs. Each page made from the template gets files of its own that share those bytes and count towards the quota of
+its space. Studio diagrams are links: the page shows the same diagram, to those who may see it.
 
 ## Agents
 

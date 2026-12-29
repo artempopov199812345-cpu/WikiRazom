@@ -948,13 +948,13 @@ async function readableBranch(s: Scope, root: PageRow): Promise<string[]> {
 
 /**
  * Denials of the copied pages stay on their copies, so copying never opens a page to those it was closed to. The first copy
- * also gets those its page inherits, unless it inherits them in its new place as well. Permissions that widen access stay
+ * also gets those its page inherits, unless they hold in its new place as well. Permissions that widen access stay
  * behind: giving them takes an admin. The copier keeps the level of the new place on every copy with a denial.
  */
 async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>, sourcePath: readonly string[], place: NewPagePlace): Promise<void> {
     const grants = await t.query<{ resource_id: string; principal_type: PrincipalKind; principal_id: string; level: Level }>(
         "SELECT resource_id, principal_type, principal_id, level FROM grants WHERE resource_id = ANY($1::text[])",
-        [[...pageIds.keys(), ...sourcePath]],
+        [[...pageIds.keys(), ...sourcePath, ...place.path]],
     );
     const rootId = sourcePath[0];
     const isCopier = (grant: (typeof grants)[number]) => grant.principal_type === a.type && grant.principal_id === a.id;
@@ -970,7 +970,9 @@ async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>
             if (!nearest.has(principal)) nearest.set(principal, grant);
         }
     }
-    denials.set(rootId, [...nearest.values()].filter((grant) => !place.path.includes(grant.resource_id)));
+    // A denial from above both places holds in the new one, unless a page on the way there gives anyone access.
+    const isReopened = grants.some((grant) => grant.level !== "none" && place.path.includes(grant.resource_id) && !sourcePath.includes(grant.resource_id));
+    denials.set(rootId, [...nearest.values()].filter((grant) => isReopened || !place.path.includes(grant.resource_id)));
 
     // A workspace admin needs no grant, and must not keep the admin level on the page after losing that role.
     const copierLevel = a.type === "user" && a.isAdmin ? "edit" : place.level;
@@ -2189,7 +2191,7 @@ function pageServices(db: Db, notices: Notices): Part<
                     const parent = rows.get(pageId)?.parent_id;
                     if (parent && pageIds.has(parent) && pageId !== id) pageIds.set(pageId, newId());
                 }
-                const files = await filesOf(t, "page_id", [...pageIds.keys()]);
+                const files = await filesOf(t, [...pageIds.keys()]);
                 const fileIds = new Map(files.map((file) => [file.id, newId()]));
                 const copies: NewPage[] = [];
                 for (const [pageId, newPageId] of pageIds) {
@@ -2404,15 +2406,14 @@ async function visibleTemplate(s: Scope, id: string): Promise<TemplateRow> {
 }
 
 /**
- * The text of a page the actor can read, with the files it shows from this page and others they can read. Links of the page
- * to itself lead to the id of the template, which createPage replaces with that of the new page. Under lockBlobs.
+ * The text of a page the actor can read, with the files of the page that it shows. A file of another page stays there, under
+ * the access of that page. Links of the page to itself lead to the id of the template, which createPage replaces with that
+ * of the new page. Under lockBlobs.
  */
 async function templateSource(t: Db, a: Actor, pageId: string, templateId: string): Promise<{ contentMd: string; files: StoredFile[] }> {
     const { row } = await readPage(scope(t, a), pageId);
-    const files: StoredFile[] = [];
-    for (const { pageId: source, ...file } of await filesOf(t, "id", [...fileIdsIn(row.content_md)])) {
-        if (atLeast((await pageLevel(t, a, source))?.level ?? "none", "read")) files.push(file);
-    }
+    const shown = fileIdsIn(row.content_md);
+    const files = (await filesOf(t, [pageId])).filter((file) => shown.has(file.id)).map(({ pageId: _, ...file }) => file);
     return { contentMd: relinkCopy(row.content_md, new Map([[pageId, templateId]]), new Map()), files };
 }
 

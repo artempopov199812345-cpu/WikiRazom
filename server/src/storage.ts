@@ -194,10 +194,10 @@ export async function collectBlobs(t:Db,hash?:string){
 /** A file by its content hash, apart from the page it is attached to. */
 export interface StoredFile { id:string; fileName:string; mimeType:string; sizeBytes:number; sha256:string; createdAt:string }
 export type PageFile = StoredFile & { pageId:string };
-/** Files by the page they are attached to, or by their own ids. Under lockBlobs none of them is deleted before the transaction ends. */
-export async function filesOf(t:Db,key:"page_id"|"id",ids:string[]):Promise<PageFile[]> {
+/** Files attached to the pages. Under lockBlobs none of them is deleted before the transaction ends. */
+export async function filesOf(t:Db,pageIds:string[]):Promise<PageFile[]> {
     const rows=await t.query(`SELECT id,page_id,file_name,mime_type,size_bytes,sha256,created_at FROM attachments
-        WHERE ${key}=ANY($1::text[]) AND deleted_at IS NULL ORDER BY created_at,id`,[ids]);
+        WHERE page_id=ANY($1::text[]) AND deleted_at IS NULL ORDER BY created_at,id`,[pageIds]);
     return rows.map(r=>({id:r.id,pageId:r.page_id,fileName:r.file_name,mimeType:r.mime_type,sizeBytes:Number(r.size_bytes),sha256:r.sha256,createdAt:new Date(r.created_at).toISOString()}));
 }
 /** Attaches files whose bytes are stored already, once they fit the quota of the space: every page shares one copy of the bytes. */
