@@ -217,6 +217,34 @@ describe("tools", () => {
         expect(body).toContain(sp.key);
     });
 
+    it("replies in a thread and shows it", async () => {
+        const sp = await space();
+        const ag = await makeAgent({ maxLevel: "comment", spaceIds: [sp.id] });
+        await grantAgent("space", sp.id, ag.agentId, "comment");
+        const page = await svc.createPage(admin, { spaceId: sp.id, title: "Сторінка", contentMd: "Текст" });
+        const first = await svc.addComment(admin, page.id, "Питання");
+        const client = await connect(ag.token);
+        const added = await client.callTool({ name: "add_comment", arguments: { pageId: page.id, body: "Відповідь", replyTo: first.id } });
+        expect(added.isError).toBeFalsy();
+        expect(textOf(await client.callTool({ name: "list_comments", arguments: { pageId: page.id } }))).toContain(`відповідь у гілці ${first.id}`);
+    });
+
+    it("shows the templates of a space and makes a page from one", async () => {
+        const sp = await space();
+        const ag = await makeAgent({ maxLevel: "edit", spaceIds: [sp.id] });
+        await grantAgent("space", sp.id, ag.agentId, "edit");
+        const sample = await svc.createPage(admin, { spaceId: sp.id, title: "Зразок", contentMd: "## Порядок денний" });
+        const template = await svc.createTemplate(admin, { spaceId: sp.id, pageId: sample.id, name: "Протокол", description: "Для нарад" });
+        const client = await connect(ag.token);
+        const call = async (name: string, args: Record<string, unknown>) => client.callTool({ name, arguments: args });
+
+        expect(textOf(await call("list_templates", { spaceId: sp.id }))).toContain(`- Протокол (${template.id}, простору): Для нарад`);
+        expect(textOf(await call("read_template", { templateId: template.id }))).toContain("## Порядок денний");
+        const made = JSON.parse(textOf(await call("create_page", { spaceId: sp.id, title: "Нарада", templateId: template.id, format: "json" })));
+        expect((await svc.getPage(admin, made.id)).contentMd).toBe("## Порядок денний");
+        expect((await call("create_page", { spaceId: sp.id, title: "Порожня" })).isError).toBe(true);
+    });
+
     it("returns page content from search and read_page", async () => {
         const sp = await space();
         const marker = uid("kestrel");

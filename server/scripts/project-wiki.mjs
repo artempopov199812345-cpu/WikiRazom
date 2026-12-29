@@ -20,6 +20,8 @@ const url = `postgresql://wikirazom@127.0.0.1:${port}/wikirazom_project`;
 const email = "owner@wiki.local";
 const password = process.env.WIKI_PROJECT_PASSWORD;
 delete process.env.WIKI_PROJECT_PASSWORD;
+// Not the folder of the wiki started from the same checkout.
+process.env.WIKI_FILES_DIR ||= join(dir,"files");
 if (!password || process.env.PUBLIC_URL !== base) throw Error("Запускайте через project-wiki.ps1");
 claimPidFile(dir,{pid:process.pid,port:3435,startedAt:new Date().toISOString()});
 removeStaleShutdownRequest(dir);

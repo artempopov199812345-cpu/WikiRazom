@@ -25,6 +25,7 @@ const createPageBody = z.object({
     parentId: z.string().nullable().optional(),
     title: z.string(),
     contentMd: z.string().optional(),
+    templateId: z.string().optional(),
     status: pageStatus.optional(),
     tags: z.array(z.string()).optional(),
     reviewIntervalDays: z.number().int().nullable().optional(),
@@ -46,6 +47,13 @@ const updatePageBody = z.object({
     icon: z.string().max(64).optional(),
     cover: z.string().max(32).optional(),
     message: z.string().optional(),
+});
+
+const copyPageBody = z.object({
+    spaceId: z.string(),
+    parentId: z.string().nullable().optional(),
+    title: z.string().optional(),
+    withSubpages: z.boolean().optional(),
 });
 
 const movePageBody = z.object({
@@ -83,7 +91,7 @@ const commentAnchorBody = z.object({
         .regex(/^[A-Za-z0-9_-]+$/, "Некоректний блок прив'язки коментаря"),
     quote: z.string(),
 });
-const commentBody = z.object({ body: z.string(), anchor: commentAnchorBody.nullable().optional() });
+const commentBody = z.object({ body: z.string(), anchor: commentAnchorBody.nullable().optional(), parentId: z.string().nullable().optional() });
 
 /**
  * The length rule answers with its own message. zod's generic message for a refinement would hide it, so the route checks
@@ -93,7 +101,7 @@ function refuseLongComment(raw: unknown): void {
     const text = (raw as { body?: unknown } | null | undefined)?.body;
     if (typeof text === "string" && codePointLength(text.trim()) > COMMENT_MAX_CHARS) throw badRequest(COMMENT_TOO_LONG);
 }
-const resolveBody = z.object({ resolved: z.boolean() });
+const commentPatchBody = z.union([z.strictObject({ resolved: z.boolean() }), z.strictObject({ body: z.string() })]);
 
 interface PageIdRoute {
     Params: { id: string };
@@ -128,6 +136,13 @@ function registerPageCrud(app: FastifyInstance, services: RouteCtx["services"]):
         return services.updatePage(actorOf(req), req.params.id, body);
     });
 
+    app.post<PageIdRoute>("/api/pages/:id/copy", async (req, reply) => {
+        const body = parseWith(copyPageBody, req.body);
+        const dto = await services.copyPage(actorOf(req), req.params.id, body);
+        reply.code(201);
+        return dto;
+    });
+
     app.post<PageIdRoute>("/api/pages/:id/move", async (req) => {
         const body = parseWith(movePageBody, req.body);
         return services.movePage(actorOf(req), req.params.id, body);
@@ -137,6 +152,8 @@ function registerPageCrud(app: FastifyInstance, services: RouteCtx["services"]):
         await services.deletePage(actorOf(req), req.params.id);
         return reply.code(204).send();
     });
+
+    app.post<PageIdRoute>("/api/pages/:id/undelete", async (req) => services.undeletePage(actorOf(req), req.params.id));
 
     app.post<PageIdRoute>("/api/pages/:id/verify", async (req) => {
         const body = parseWith(verifyPageBody, req.body);
@@ -187,7 +204,7 @@ function registerCommentRoutes(app: FastifyInstance, services: RouteCtx["service
             limit: probeLimit(q.limit, COMMENT_PAGE),
             cursor: q.cursor,
         });
-        return pageOfRows(reply, rows, q.limit ?? COMMENT_PAGE, (r) => encodeCursor([r.id]));
+        return pageOfRows(reply, rows, q.limit ?? COMMENT_PAGE, (r) => encodeCursor([r.createdAt, r.id]));
     });
 
     app.get<PageIdRoute>("/api/pages/:id/comments/count", async (req) => ({
@@ -197,13 +214,19 @@ function registerCommentRoutes(app: FastifyInstance, services: RouteCtx["service
     app.post<PageIdRoute>("/api/pages/:id/comments", async (req, reply) => {
         refuseLongComment(req.body);
         const body = parseWith(commentBody, req.body);
-        const dto = await services.addComment(actorOf(req), req.params.id, body.body, body.anchor ?? null);
+        const dto = await services.addComment(actorOf(req), req.params.id, body.body, body.anchor ?? null, body.parentId ?? null);
         reply.code(201);
         return dto;
     });
 
     app.patch<CommentIdRoute>("/api/comments/:id", async (req) => {
-        const body = parseWith(resolveBody, req.body);
-        return services.resolveComment(actorOf(req), req.params.id, body.resolved);
+        refuseLongComment(req.body);
+        const patch = parseWith(commentPatchBody, req.body);
+        return "body" in patch ? services.updateComment(actorOf(req), req.params.id, patch.body) : services.resolveComment(actorOf(req), req.params.id, patch.resolved);
+    });
+
+    app.delete<CommentIdRoute>("/api/comments/:id", async (req, reply) => {
+        await services.deleteComment(actorOf(req), req.params.id);
+        return reply.code(204).send();
     });
 }

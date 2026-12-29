@@ -384,6 +384,20 @@ describe("session length follows security.sessionDays and security.sessionIdleHo
         expect(row?.age).toBeLessThan(60);
     });
 
+    it("a request the page sends by itself is not activity, and does not hide the next one that is", async () => {
+        await setPolicy({ "security.sessionIdleHours": 1 });
+        const u = await makeUser("away");
+        const token = await createSession(db, u.id);
+        await db.query("UPDATE sessions SET last_seen_at = now() - interval '10 minutes' WHERE token_hash = $1", [sha256(token)]);
+        const minutesIdle = async (url: string): Promise<number> => {
+            expect((await app.inject({ method: "GET", url, headers: { cookie: `wrz_session=${token}` } })).statusCode).toBe(200);
+            const row = await db.one<{ idle: number }>("SELECT (EXTRACT(EPOCH FROM (now() - last_seen_at)) / 60)::float8 AS idle FROM sessions WHERE token_hash = $1", [sha256(token)]);
+            return Math.round(row!.idle);
+        };
+        expect(await minutesIdle("/api/notifications/count")).toBe(10);
+        expect(await minutesIdle("/api/auth/me")).toBe(0);
+    });
+
     it("a limit of 0 turns the idle check off", async () => {
         await setPolicy({ "security.sessionIdleHours": 0 });
         const u = await makeUser("noidle");

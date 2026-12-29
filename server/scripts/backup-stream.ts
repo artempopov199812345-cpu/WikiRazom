@@ -5,6 +5,12 @@ import { pipeline } from "node:stream/promises";
 import { createGunzip } from "node:zlib";
 import { parseTarHeader } from "./tar.js";
 
+/** Attached files in an archive: files/<ab>/<sha256>. */
+export const FILES = "files/";
+
+/** Entries of an archive that are checked one by one. */
+export const hasChecksum = (name: string): boolean => name.startsWith("studio/files/") || name.startsWith(FILES);
+
 export type StagedEntry = { path: string; size: number; sha256?: string };
 
 export function prefix(path: string): Buffer {
@@ -86,7 +92,7 @@ export async function unpack(input: string, dir?: string): Promise<Map<string, S
                         out.set(name, current);
                         if (dir) {
                             fd = openSync(current.path, "wx", 0o600);
-                            if (name.startsWith("studio/files/")) hash = createHash("sha256");
+                            if (hasChecksum(name)) hash = createHash("sha256");
                         }
                         if (!size) finish();
                     }

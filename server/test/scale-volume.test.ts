@@ -126,7 +126,7 @@ describe("B. N+1 lookups: one query per distinct principal, not one per row", ()
             const page = await w.adminSvc.listComments(w.admin, pageId, { limit: 200, cursor: after });
             if (page.length === 0) break;
             total += page.length;
-            after = encodeCursor([page[page.length - 1]!.id]);
+            after = encodeCursor([page.at(-1)!.createdAt, page.at(-1)!.id]);
             if (page.length < 200) break;
         }
         expect(total).toBeGreaterThanOrEqual(1000);

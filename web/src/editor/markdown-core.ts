@@ -13,6 +13,7 @@
  *
  * Pure: no React and no BlockNote import, so the server tests run the same conversion as the browser.
  */
+import { type InlineNode, inlineNodes, plainText } from "../../../server/src/content/model.js";
 import { flattenForMarkdown } from "../blockFlatten.js";
 import { parseChartSpec } from "./chartSpec.js";
 import { parseKpiSpec } from "./kpiSpec.js";
@@ -45,29 +46,6 @@ const ALERT_OPENING_LINE = /^> \[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\\?$/i
 
 /** Block types that exist only in the editor and become code fences in Markdown. */
 const CODE_FENCE_TYPES: Record<string, string> = { chart: "chart", kpi: "kpi", mermaid: "mermaid", math: "math" };
-
-type InlineNode = { type?: string; text?: unknown; content?: unknown; [key: string]: unknown };
-
-function plainText(content: unknown): string {
-    if (typeof content === "string") return content;
-    if (!Array.isArray(content)) return "";
-    return content
-        .map((node: unknown) => {
-            if (typeof node === "string") return node;
-            if (node && typeof node === "object") {
-                const item = node as InlineNode;
-                return typeof item.text === "string" ? item.text : plainText(item.content);
-            }
-            return "";
-        })
-        .join("");
-}
-
-function inlineNodes(content: unknown): InlineNode[] {
-    if (typeof content === "string") return content ? [{ type: "text", text: content, styles: {} }] : [];
-    if (!Array.isArray(content)) return [];
-    return content.filter((node: unknown): node is InlineNode => typeof node === "object" && node !== null);
-}
 
 /** Inline content of the quote that a callout becomes: the marker line first, then the body. */
 function calloutQuoteContent(type: CalloutType, content: unknown): InlineNode[] {

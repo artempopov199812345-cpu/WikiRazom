@@ -25,12 +25,23 @@ export async function attributePage(db: Db, pageId: string, created: Origin, upd
     });
 }
 
-/** A comment's author and time, and whether it was resolved at the source. */
-export async function attributeComment(db: Db, commentId: string, origin: Origin, resolved: boolean): Promise<void> {
-    await db.tx(async (t) => {
-        await stamp(t, "comments", "author", "created_at", "id = $1", [commentId], origin);
-        if (resolved) await t.query("UPDATE comments SET resolved = TRUE WHERE id = $1", [commentId]);
-    });
+/** A comment's author and time. */
+export async function attributeComment(db: Db, commentId: string, origin: Origin): Promise<void> {
+    await stamp(db, "comments", "author", "created_at", "id = $1", [commentId], origin);
+}
+
+/** A thread resolved at the source, or here before the import added to it. */
+export async function resolveThread(db: Db, threadId: string): Promise<void> {
+    await db.query("UPDATE comments SET resolved = TRUE WHERE id = $1", [threadId]);
+}
+
+/** Makes a comment imported as one of its own a reply in the thread it answers; it then has no anchor or state of its own. */
+export async function joinThread(db: Db, commentId: string, threadId: string): Promise<void> {
+    // Replies the wiki gave it meanwhile move with it: a thread has one level.
+    await db.query(
+        "UPDATE comments SET parent_id = $2, resolved = FALSE, anchor_block_id = NULL, anchor_quote = NULL WHERE (id = $1 AND parent_id IS NULL) OR parent_id = $1",
+        [commentId, threadId],
+    );
 }
 
 /** Sets `<who>_type`/`<who>_id` to the user `origin.by` and `when` to `origin.at` on the rows `where` picks. */

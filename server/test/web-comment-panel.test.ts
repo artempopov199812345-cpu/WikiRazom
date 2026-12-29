@@ -64,6 +64,9 @@ const settle = async () => {
     for (let i = 0; i < 6; i++) await new Promise<void>((done) => setTimeout(done, 0));
 };
 
+/** Stable, as the state setter of the page is. */
+const ignore = () => {};
+
 let latest: AsyncState<CommentDto[]> | null = null;
 
 /** The panel with the state a page gives it: the comments loaded here, the draft owned by the harness, as on the page. */
@@ -76,6 +79,9 @@ function Harness() {
         pageId: PAGE,
         canComment: true,
         canModerate: false,
+        canRemoveAny: false,
+        cardDrafts: {},
+        onCardDraftsChange: ignore,
         comments,
         draft,
         onDraftChange: setDraft,

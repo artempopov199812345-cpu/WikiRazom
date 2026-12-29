@@ -15,7 +15,7 @@ ENV NODE_ENV=production \
     PORT=3000
 WORKDIR /app
 RUN addgroup -S app && adduser -S -G app app \
- && mkdir -p /app/data && chown app:app /app/data
+ && mkdir -p /app/data /app/files && chown app:app /app/data /app/files
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json ./
 COPY server ./server

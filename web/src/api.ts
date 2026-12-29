@@ -8,6 +8,9 @@ import type {
     DiffLine,
     GroupDto,
     GrantDto,
+    MailMode,
+    MailStatus,
+    NotificationDto,
     PageDto,
     PageMetaDto,
     PrincipalRefDto,
@@ -22,8 +25,11 @@ import type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TemplateDto,
+    TrashItemDto,
     TreeNode,
     UserDto,
+    WatchTarget,
 } from "../../server/src/contract.js";
 import type { Level } from "../../server/src/types.js";
 
@@ -36,6 +42,9 @@ export type {
     DiffLine,
     GroupDto,
     GrantDto,
+    MailMode,
+    MailStatus,
+    NotificationDto,
     PageDto,
     PageMetaDto,
     PrincipalRefDto,
@@ -48,16 +57,19 @@ export type {
     SpaceDto,
     StartHereItemDto,
     TokenDto,
+    TemplateDto,
+    TrashItemDto,
     TreeNode,
     UserDto,
+    WatchTarget,
     Level,
 };
 
 /**
- * A comment as the page shows it. The anchor came with inline comments: a server that predates it omits the field, so the
- * web type keeps it optional and the reader falls back to a plain comment.
+ * A comment as the page shows it. Anchors, threads and edits came later: a server that predates them omits the fields, so the
+ * web type keeps them optional and the reader falls back to a plain comment.
  */
-export type CommentDto = Omit<ServerCommentDto, "anchor"> & { anchor?: CommentAnchor | null };
+export type CommentDto = Omit<ServerCommentDto, "anchor" | "parentId" | "editedAt"> & Partial<Pick<ServerCommentDto, "anchor" | "parentId" | "editedAt">>;
 
 /**
  * A proposal in a list. A server that predates the line counts omits them, so the web type keeps them optional and the
@@ -82,6 +94,9 @@ export type Directory = Awaited<ReturnType<Services["directory"]>>;
 export type CreateSpaceInput = Parameters<Services["createSpace"]>[1];
 export type UpdateSpaceInput = Parameters<Services["updateSpace"]>[2];
 export type CreatePageInput = Parameters<Services["createPage"]>[1];
+export type CreateTemplateInput = Parameters<Services["createTemplate"]>[1];
+export type UpdateTemplateInput = Parameters<Services["updateTemplate"]>[2];
+export type CopyPageInput = Parameters<Services["copyPage"]>[2];
 export type UpdatePageInput = Parameters<Services["updatePage"]>[2];
 export type CreateProposalInput = Parameters<Services["createProposal"]>[1];
 export type AcceptProposalInput = NonNullable<Parameters<Services["acceptProposal"]>[2]>;
@@ -117,6 +132,18 @@ export interface MyFeedbackDto {
 export interface FeedbackTotalsDto {
     helpful: number;
     notHelpful: number;
+}
+
+/** One page of the notifications, newest first; `next` is the cursor of the following one. */
+export interface NotificationList {
+    items: NotificationDto[];
+    next: string | null;
+}
+
+/** What is mailed to the person. `available` is false while the wiki itself cannot send mail. */
+export interface NotificationMail {
+    mail: MailMode;
+    available: boolean;
 }
 
 /** Acknowledgement of a page. Mirrors server/src/page-acknowledgements.ts. */
@@ -303,6 +330,7 @@ const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body 
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
 const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body);
 const del = (path: string) => request<void>("DELETE", path);
+const watchPath = ({ type, id }: WatchTarget) => `/${type}s/${encodeURIComponent(id)}/watch`;
 
 function proposalQuery(params?: ProposalListQuery): Record<string, QueryValue> | undefined {
     if (!params) return undefined;
@@ -321,6 +349,7 @@ export const api = {
     setupStatus: () => get<{ available: boolean }>("/auth/setup"),
     setup: (email: string, name: string, password: string, options?: {workspaceName:string;spaceName:string;language:"uk"|"en";colorScheme:"auto"|"light"|"dark";density:"compact"|"comfortable";attachmentsEnabled:boolean;commentsEnabled:boolean}) => post<{ spaceKey: string }>("/auth/setup", { email, name, password, options }),
     login: (email: string, password: string) => post<Me>("/auth/login", { email, password }),
+    changePassword: (currentPassword: string, newPassword: string) => post<void>("/auth/password", { currentPassword, newPassword }),
     logoutAll: () => post<void>("/auth/logout-all"),
     logout: () => post<void>("/auth/logout"),
     me: () => get<Me>("/auth/me"),
@@ -347,9 +376,16 @@ export const api = {
     getPage: (id: string) => get<PageDto>(`/pages/${encodeURIComponent(id)}`),
     createPage: (input: CreatePageInput) => post<PageDto>("/pages", input),
     updatePage: (id: string, input: UpdatePageInput) => patch<PageDto>(`/pages/${encodeURIComponent(id)}`, input),
+    copyPage: (id: string, input: CopyPageInput) => post<PageDto>(`/pages/${encodeURIComponent(id)}/copy`, input),
     movePage: (id: string, parentId: string | null, position?: number) =>
         post<PageDto>(`/pages/${encodeURIComponent(id)}/move`, { parentId, position }),
     deletePage: (id: string) => del(`/pages/${encodeURIComponent(id)}`),
+    listTemplates: (spaceId: string) => get<TemplateDto[]>(`/spaces/${encodeURIComponent(spaceId)}/templates`),
+    createTemplate: (input: CreateTemplateInput) => post<TemplateDto>("/templates", input),
+    updateTemplate: (id: string, input: UpdateTemplateInput) => patch<TemplateDto>(`/templates/${encodeURIComponent(id)}`, input),
+    deleteTemplate: (id: string) => del(`/templates/${encodeURIComponent(id)}`),
+    listTrash: (spaceId: string) => get<TrashItemDto[]>(`/spaces/${encodeURIComponent(spaceId)}/trash`),
+    undeletePage: (id: string) => post<PageDto>(`/pages/${encodeURIComponent(id)}/undelete`),
     /** The version the reviewer is looking at; the server refuses (409) when the page has moved on since. */
     verifyPage: (id: string, baseVersion: number) => post<PageDto>(`/pages/${encodeURIComponent(id)}/verify`, { baseVersion }),
     listStale: (params?: { spaceId?: string; limit?: number }) => get<PageSummaryDto[]>(`/stale${query(params)}`),
@@ -388,8 +424,20 @@ export const api = {
     setAcknowledgement: (pageId: string, input: { statement?: string; audience: AudienceRefDto[] }) =>
         put<AcknowledgementDto>(`/pages/${encodeURIComponent(pageId)}/acknowledgement`, input),
     removeAcknowledgement: (pageId: string) => del(`/pages/${encodeURIComponent(pageId)}/acknowledgement`),
+    /** Asks again those who have not acknowledged; `reminded` leaves out people asked within the last hour. */
+    remindToAcknowledge: (pageId: string) => post<{ reminded: number }>(`/pages/${encodeURIComponent(pageId)}/acknowledgement/remind`).then((r) => r.reminded),
     acknowledge: (pageId: string, version: number) => post<AcknowledgementDto>(`/pages/${encodeURIComponent(pageId)}/acknowledgement/confirm`, { version }),
     relatedPages: (pageId: string, limit = 5) => get<RelatedPageDto[]>(`/pages/${encodeURIComponent(pageId)}/related${query({ limit })}`),
+
+    // ---- notifications (server/src/routes/notifications.ts)
+    listNotifications: (cursor?: string) => get<NotificationList>(`/notifications${query({ cursor })}`),
+    countUnread: () => get<{ unread: number }>("/notifications/count").then((r) => r.unread),
+    /** Answers how many stay unread. */
+    readNotifications: (which: { ids: string[] } | { commentId: string } | { until: string }) => post<{ unread: number }>("/notifications/read", which).then((r) => r.unread),
+    notificationMail: () => get<NotificationMail>("/notifications/mail"),
+    setNotificationMail: (mail: MailMode) => put<void>("/notifications/mail", { mail }),
+    isWatching: (target: WatchTarget) => get<{ watching: boolean }>(watchPath(target)).then((r) => r.watching),
+    setWatching: (target: WatchTarget, on: boolean) => request<{ watching: boolean }>(on ? "PUT" : "DELETE", watchPath(target)).then((r) => r.watching),
 
     // ---- comments
     /** Every comment of the page, oldest first: the server sends up to 200 per request, so the cursor is followed to the end. */
@@ -398,6 +446,9 @@ export const api = {
     // The anchor is sent only when there is one, so a plain comment sends the same body as before.
     addComment: (pageId: string, body: string, anchor?: CommentAnchor) =>
         post<CommentDto>(`/pages/${encodeURIComponent(pageId)}/comments`, anchor ? { body, anchor } : { body }),
+    replyToComment: (pageId: string, parentId: string, body: string) => post<CommentDto>(`/pages/${encodeURIComponent(pageId)}/comments`, { body, parentId }),
+    updateComment: (commentId: string, body: string) => patch<CommentDto>(`/comments/${encodeURIComponent(commentId)}`, { body }),
+    deleteComment: (commentId: string) => del(`/comments/${encodeURIComponent(commentId)}`),
     resolveComment: (commentId: string, resolved: boolean) => patch<CommentDto>(`/comments/${encodeURIComponent(commentId)}`, { resolved }),
 
     // ---- proposals

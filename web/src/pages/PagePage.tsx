@@ -11,7 +11,10 @@ import { AppPage, ConfirmModal, EmptyState, ErrorAlert, LoadingLines } from "../
 import { CreatePageModal } from "../components/CreatePageModal";
 import { DiagramPickerModal } from "../components/DiagramPickerModal";
 import { diagramHref, escapeLinkLabel } from "../diagrams";
+import { useMe } from "../components/AuthContext";
+import { CopyPageModal } from "../components/CopyPageModal";
 import { MovePageModal } from "../components/MovePageModal";
+import { SaveTemplateModal } from "../components/SaveTemplateModal";
 import { PageActionBar, type PageTabValue } from "../components/PageActionBar";
 import { PageAttachmentsTab } from "../components/PageAttachmentsTab";
 import { PageEditForm, type PageEditValues } from "../components/PageEditForm";
@@ -36,13 +39,16 @@ import { FocusModeHint } from "../components/page/FocusModeHint";
 import { useFocusMode } from "../hooks/useFocusMode";
 import { CommentsPanel } from "../components/page/comments/CommentsPanel";
 import { useCommentQuote } from "../components/page/comments/useCommentQuote";
-import { EMPTY_COMMENT_DRAFT, type CommentDraft } from "../components/page/comments/commentDraft";
+import { useNoticeVisit } from "../components/notices/useNoticeVisit";
+import { useLinkedComment } from "../components/page/comments/useLinkedComment";
+import { EMPTY_COMMENT_DRAFT, type CardDrafts, type CommentDraft } from "../components/page/comments/commentDraft";
 import { PermissionsDrawer } from "../components/PermissionsDrawer";
 import { RichEditor } from "../components/RichEditor";
 import { useSpaceContext, type TreeCache } from "../components/SpaceContext";
 import { downloadMarkdownBundle } from "../exportMarkdown";
 import { useAsync } from "../hooks";
 import { atLeast } from "../levels";
+import { refreshUnread } from "../notices";
 import { isConflict, notifyConflict, notifyError, notifySuccess } from "../notify";
 // Edit mode's layout (.page-edit, the single-column grid) is styled by editor.css. A page can open straight into edit mode
 // (?edit=1) before the editor chunk has been fetched, so this page imports the stylesheet too.
@@ -70,6 +76,7 @@ export function PagePage() {
 
 function PageScreen({ pageId }: { pageId: string }) {
     const navigate = useNavigate();
+    const me = useMe();
     const [searchParams, setSearchParams] = useSearchParams();
     const { hash } = useLocation();
     const { space: contextSpace, treeCache, setSpace, bumpTree, diagramRev, bumpProposals } = useSpaceContext();
@@ -111,6 +118,8 @@ function PageScreen({ pageId }: { pageId: string }) {
     const focus = useFocusMode(mode === "view" && wide);
 
     const [createOpened, createHandlers] = useDisclosure(false);
+    const [copyOpened, copyHandlers] = useDisclosure(false);
+    const [templateOpened, templateHandlers] = useDisclosure(false);
     const [moveOpened, moveHandlers] = useDisclosure(false);
     const [settingsOpened, settingsHandlers] = useDisclosure(false);
     const [permsOpened, permsHandlers] = useDisclosure(false);
@@ -121,6 +130,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     // The unsent comment lives here, not in the composer: the drawer below 1200px unmounts its content on close, and the
     // rail composer unmounts when the page leaves view mode. Like the rest of this screen, it resets when the page changes.
     const [commentDraft, setCommentDraft] = useState<CommentDraft>(EMPTY_COMMENT_DRAFT);
+    const [cardDrafts, setCardDrafts] = useState<CardDrafts>({});
     // The quote a selection in the article put into the composer. Like the draft, it survives closing the drawer; leaving the
     // reading view clears it (useCommentQuote).
     const [commentAnchor, setCommentAnchor] = useCommentQuote(mode === "view");
@@ -144,6 +154,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     const canPropose = page ? atLeast(page.level, "propose") : false;
     const canComment = page ? atLeast(page.level, "comment") : false;
     const isPageAdmin = page?.level === "admin";
+    const managesTemplates = me.isAdmin || (contextSpace?.id === page?.spaceId && contextSpace?.level === "admin");
 
     // Entering from "create page" opens the editor straight away (?edit=1).
     const wantsEdit = searchParams.get("edit") === "1";
@@ -158,7 +169,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     useEffect(() => {
         if (!page || mode !== "view" || viewRecorded.current) return;
         viewRecorded.current = true;
-        discovery.recordView(page.id);
+        void discovery.recordView(page.id).then(refreshUnread);
     }, [page, mode]);
 
     // The "e" shortcut from the shell: same as "Редагувати", or the proposal form when the reader cannot edit.
@@ -229,6 +240,10 @@ function PageScreen({ pageId }: { pageId: string }) {
         commentsLinkHandled.current = true;
         openComments();
     }, [page, hash, searchParams]);
+
+    useNoticeVisit(mode === "view", pageState.reload);
+
+    const linkedComment = useLinkedComment(comments, { ready: mode === "view", delayMs: reduceMotion ? 0 : 260, reveal: revealComment });
 
     if (pageState.error !== undefined && page === undefined) {
         if (pageState.error instanceof ApiError && pageState.error.status === 404) {
@@ -450,6 +465,8 @@ function PageScreen({ pageId }: { pageId: string }) {
                         onPropose={() => setMode("propose")}
                         onVerify={() => void verify()}
                         onCreateChild={createHandlers.open}
+                        onCopy={copyHandlers.open}
+                        onSaveTemplate={managesTemplates ? templateHandlers.open : undefined}
                         onMove={moveHandlers.open}
                         onInsertDiagram={pickerHandlers.open}
                         onSettings={settingsHandlers.open}
@@ -555,9 +572,12 @@ function PageScreen({ pageId }: { pageId: string }) {
                             pageId={page.id}
                             canComment={canComment}
                             canModerate={canEdit}
+                            canRemoveAny={isPageAdmin}
                             comments={comments}
                             draft={commentDraft}
                             onDraftChange={setCommentDraft}
+                            cardDrafts={cardDrafts}
+                            onCardDraftsChange={setCardDrafts}
                             total={commentCount}
                             composerRef={railComposerRef}
                             className="page-rail-comments"
@@ -565,6 +585,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                             anchor={commentAnchor}
                             onAnchorChange={setCommentAnchor}
                             onShowAnchor={showAnchorInText}
+                            linkedId={linkedComment}
                         />}
                         <button
                             type="button"
@@ -595,9 +616,12 @@ function PageScreen({ pageId }: { pageId: string }) {
                         pageId={page.id}
                         canComment={canComment}
                         canModerate={canEdit}
+                        canRemoveAny={isPageAdmin}
                         comments={comments}
                         draft={commentDraft}
                         onDraftChange={setCommentDraft}
+                        cardDrafts={cardDrafts}
+                        onCardDraftsChange={setCardDrafts}
                         total={commentCount}
                         showHeading={false}
                         composerRef={drawerComposerRef}
@@ -605,9 +629,13 @@ function PageScreen({ pageId }: { pageId: string }) {
                         anchor={commentAnchor}
                         onAnchorChange={setCommentAnchor}
                         onShowAnchor={showAnchorInText}
+                        linkedId={linkedComment}
                     />
                 </Drawer>
             )}
+
+            {page && <CopyPageModal opened={copyOpened} onClose={copyHandlers.close} page={page} />}
+            {page && managesTemplates && <SaveTemplateModal opened={templateOpened} onClose={templateHandlers.close} page={page} />}
 
             {page && canEdit && (
                 <>
@@ -650,7 +678,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                     <ConfirmModal
                         opened={deleteOpened}
                         title="Видалити сторінку?"
-                        message="Сторінку та всі її підсторінки буде видалено. Цю дію не можна скасувати з інтерфейсу."
+                        message="Сторінка з усіма підсторінками потрапить у кошик простору. Повернути її зможе адміністратор простору."
                         confirmLabel="Видалити"
                         loading={deleting}
                         onConfirm={() => void remove()}

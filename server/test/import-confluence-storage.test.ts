@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { IMPORT_LABELS } from "../src/import/confluence/labels.js";
 import { defaultMacros } from "../src/import/confluence/macros.js";
-import { type StorageContext, storageToMarkdown } from "../src/import/confluence/storage.js";
+import { imagesSizedByHeight, type StorageContext, storageToMarkdown } from "../src/import/confluence/storage.js";
 import { StorageParseError } from "../src/import/confluence/xml.js";
 import { normalizeMarkdown } from "../src/markdown.js";
 
@@ -32,8 +32,25 @@ describe("text and structure", () => {
 
     it("keeps inline formatting with spaces outside the markers", () => {
         expect(md("<p>Це <strong>жирний </strong>і <em>курсив</em>, <s>старе</s>, <u>підкреслене</u>.</p>")).toBe(
-            "Це **жирний** і *курсив*, ~~старе~~, підкреслене.",
+            "Це **жирний** і *курсив*, ~~старе~~, <u>підкреслене</u>.",
         );
+    });
+
+    it("keeps the underline of a cell stored as HTML, and none in a comment", () => {
+        expect(md('<table><tbody><tr><td colspan="2"><u>План</u></td></tr><tr><td>1</td><td>2</td></tr></tbody></table>')).toContain('<td colspan="2"><u>План</u></td>');
+        expect(md("<p><u>План</u></p>", { withoutHtml: true })).toBe("План");
+    });
+
+    it("keeps the colour of text by the wiki's palette, outside emphasis and images, and drops near-black shades", async () => {
+        const red = '<span style="color: rgb(255,0,0);">';
+        expect(md(`<p>Це ${red} <strong>дуже</strong> важливо </span>і <span style="color: rgb(23,43,77);">звичайно</span>.</p>`)).toBe('Це <span style="color: red">**дуже** важливо</span> і звичайно.');
+        expect(md(`<h2>${red}Розділ</span></h2>`)).toBe('### <span style="color: red">Розділ</span>');
+        expect(md(`<p>${red}а<ac:image><ri:attachment ri:filename="plan.png"/></ac:image>б</span></p>`)).toBe(
+            '<span style="color: red">а</span>\n\n![plan.png](/api/attachments/att1)\n\n<span style="color: red">б</span>',
+        );
+        expect(md(`<p>${red}текст</span></p>`, { withoutHtml: true })).toBe("текст");
+        const nested = md(`<p>${red}а <span style="background-color: #ffff00">б <span style="color: rgb(0,0,255)">в</span></span></span></p>`);
+        expect(await normalizeMarkdown(nested)).toBe('<span style="color: red">а </span><span style="color: red; background-color: yellow">б </span><span style="color: blue; background-color: yellow">в</span>');
     });
 
     it("escapes characters that would become Markdown syntax", () => {
@@ -105,12 +122,86 @@ describe("tables and tasks", () => {
         expect(result.warnings).toEqual([]);
     });
 
-    it("flattens merged cells and block content, with a warning", () => {
+    it("keeps merged cells in an HTML table, and warns when a cell loses the shape of a list", async () => {
         const html =
-            '<table><tr><td rowspan="2">злите</td><td>1</td></tr><tr><td>2</td></tr><tr><td colspan="2"><ul><li>x</li><li>y</li></ul></td></tr></table>';
+            '<table><tr><td rowspan="2">Група</td><td>1</td></tr><tr><td>2</td></tr><tr><td colspan="2"><ul><li>x</li><li>y</li></ul></td></tr></table>';
         const result = convert(html);
-        expect(result.markdown).toBe("| злите | 1 |\n| --- | --- |\n|  | 2 |\n| - x - y |  |");
+        expect(result.markdown).toBe(
+            '<table>\n<tr><td rowspan="2">Група</td><td>1</td></tr>\n<tr><td>2</td></tr>\n<tr><td colspan="2">- x<br>- y</td></tr>\n</table>',
+        );
         expect(result.warnings).toEqual([{ code: "table-flattened" }]);
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("keeps the fill of cells; grey header cells are the look of Confluence, not a fill", async () => {
+        const result = convert(
+            '<table><tr><th class="highlight-grey" data-highlight-colour="grey">А</th><th data-highlight-colour="blue">Б</th></tr>' +
+                '<tr><td data-highlight-colour="grey">1</td><td style="background-color: rgb(255,255,0);">2</td></tr></table>',
+        );
+        expect(result).toEqual({
+            markdown:
+                '<table>\n<tr><th>А</th><th style="background-color: blue">Б</th></tr>\n<tr><td style="background-color: gray">1</td><td style="background-color: yellow">2</td></tr>\n</table>',
+            warnings: [],
+        });
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("keeps lines, markup, links and code of the cells in an HTML table, and pads a short row", async () => {
+        const result = convert(
+            '<table><tr><th colspan="2">Крок</th></tr>' +
+                '<tr><td><p>Перший &amp; <strong>другий</strong></p><p>a*b &lt;tag&gt;<br/><a href="https://example.test/?a=1&amp;b=2">лінк</a></p></td><td><span style="color: rgb(255,0,0);">червоне</span> <code>x|y</code></td></tr>' +
+                "<tr><td><pre>if (a &lt; b)\n  c();</pre></td></tr></table>",
+        );
+        expect(result.markdown).toBe(
+            [
+                "<table>",
+                '<tr><th colspan="2">Крок</th></tr>',
+                '<tr><td>Перший & <strong>другий</strong><br>a*b &lt;tag><br><a href="https://example.test/?a=1&amp;b=2">лінк</a></td><td><span style="color: red">червоне</span> <code>x|y</code></td></tr>',
+                "<tr><td><code>if (a &lt; b)</code><br><code>c();</code></td><td></td></tr>",
+                "</table>",
+            ].join("\n"),
+        );
+        expect(await normalizeMarkdown(result.markdown)).toBe(result.markdown);
+    });
+
+    it("reads the cells of an HTML table as the source has them: styles inside words, addresses, quotes", () => {
+        const cell = (inner: string): string => /<td>(.*)<\/td><td colspan/.exec(convert(`<table><tr><td>${inner}</td><td colspan="2">x</td></tr></table>`).markdown)![1];
+        expect(cell("<p><strong>Увага:</strong>текст, сло<em>во</em>м, <s>ні</s>так</p>")).toBe("<strong>Увага:</strong>текст, сло<em>во</em>м, <s>ні</s>так");
+        expect(cell('<p>сло<strong><span style="color: rgb(255,0,0)">во</span></strong></p>')).toBe('сло<span style="color: red"><strong>во</strong></span>');
+        expect(cell("<p><strong>раз<br/>два</strong></p>")).toBe("<strong>раз</strong><br><strong>два</strong>");
+        expect(cell("<p>https://host.test/foo_bar, first_last@corp.test, a*b ~~c</p>")).toBe("https://host.test/foo_bar, first_last@corp.test, a*b ~~c");
+        expect(cell('<p><a href="https://host.test/foo_bar">https://host.test/foo_bar</a></p>')).toBe('<a href="https://host.test/foo_bar">https://host.test/foo_bar</a>');
+        expect(cell(`<p>C:\\</p>${macro("info", body("<p>примітка</p>"))}<h3>Крок</h3>`)).toBe("C:\\<br>примітка<br><strong>Крок</strong>");
+    });
+
+    it("turns blocks nested in a cell into lines of text, with a warning", () => {
+        const nested = '<table><tr><th colspan="2">а</th></tr><tr><td>б</td><td>в</td></tr></table>';
+        const expandInCell = macro("expand", param("title", "Деталі") + body("<p>раз</p><p>два</p>"));
+        const result = convert(`<table><tr><td data-highlight-colour="red">${nested}</td><td>${expandInCell}</td></tr></table>${nested}`);
+        expect(result.markdown).toBe(
+            '<table>\n<tr><td style="background-color: red">а |<br>б | в</td><td><strong>Деталі</strong><br>раз<br>два</td></tr>\n</table>\n\n' +
+                '<table>\n<tr><th colspan="2">а</th></tr>\n<tr><td>б</td><td>в</td></tr>\n</table>',
+        );
+        expect(result.warnings).toContainEqual({ code: "table-flattened" });
+    });
+
+    it("puts an HTML table and a collapsible block of a list item after its text", async () => {
+        const table = '<table><tr><td colspan="2">а</td></tr><tr><td>б</td><td>в</td></tr></table>';
+        const html = '<table>\n<tr><td colspan="2">а</td></tr>\n<tr><td>б</td><td>в</td></tr>\n</table>';
+        expect(await normalizeMarkdown(md(`<ul><li>пункт${table}</li></ul>`))).toBe(`* пункт\n\n${html}`);
+        expect(md(`<ul><li>пункт${macro("expand", param("title", "Т") + body("<p>x</p>"))}</li></ul>`)).toMatch(/^- пункт\n\n {2}<details>\n/);
+    });
+
+    it("moves images out of an HTML table too, a link in their place", () => {
+        const result = convert('<table><tr><td colspan="2">До <ac:image><ri:attachment ri:filename="plan.png"/></ac:image></td></tr><tr><td>1</td><td>2</td></tr></table>');
+        expect(result.markdown).toContain('<a href="/api/attachments/att1">plan.png</a>');
+        expect(result.markdown).toMatch(/<\/table>\n\n!\[plan\.png\]\(\/api\/attachments\/att1\)$/);
+        expect(result.warnings).toEqual([{ code: "image-moved" }]);
+    });
+
+    it("flattens merged cells for a text shown without HTML, with a warning", () => {
+        const result = convert('<table><tr><td rowspan="2">Група</td><td data-highlight-colour="red">1</td></tr><tr><td>2</td></tr></table>', { withoutHtml: true });
+        expect(result).toEqual({ markdown: "| Група | 1 |\n| --- | --- |\n|  | 2 |", warnings: [{ code: "table-flattened" }] });
     });
 
     it("clips a row span at the end of the table", () => {
@@ -194,9 +285,95 @@ describe("links, files and people", () => {
         expect(result.warnings).toEqual([{ code: "image-moved" }, { code: "image-moved" }, { code: "image-moved" }]);
     });
 
+    it("moves the images of a checklist after it, so the wiki keeps them", async () => {
+        const image = '<ac:image><ri:attachment ri:filename="plan.png"/></ac:image>';
+        const task = (text: string): string => `<ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>${text}</ac:task-body></ac:task>`;
+        const result = convert(`<ac:task-list>${task(`Глянути ${image} завтра`)}${task("Закрити")}</ac:task-list>`);
+        expect(await normalizeMarkdown(result.markdown)).toBe("* [ ] Глянути завтра\n* [ ] Закрити\n\n![plan.png](/api/attachments/att1)");
+        expect(result.warnings).toEqual([{ code: "image-moved" }]);
+    });
+
+    describe("image size", () => {
+        const sized = (attrs: string, extra?: Partial<StorageContext>): string => md(`<p><ac:image ${attrs}><ri:attachment ri:filename="plan.png"/></ac:image></p>`, extra);
+        const tag = (width: number): string => `<img alt="plan.png" src="/api/attachments/att1" width="${width}">`;
+        const imageSize = () => ({ width: 1600, height: 800 });
+
+        it("keeps the width, and works it out from the file when Confluence holds only the height", () => {
+            expect(sized('ac:width="300"')).toBe(tag(300));
+            expect(sized('ac:width="300px" ac:height="999"', { imageSize })).toBe(tag(300));
+            expect(sized('ac:height="250"', { imageSize })).toBe(tag(500));
+        });
+
+        it("leaves an image unsized when its width cannot be told", () => {
+            const plain = "![plan.png](/api/attachments/att1)";
+            expect(sized('ac:height="250"')).toBe(plain);
+            expect(sized('ac:height="250"', { imageSize: () => undefined })).toBe(plain);
+            expect(sized('ac:width="50%"')).toBe(plain);
+            expect(sized('ac:thumbnail="true"', { imageSize })).toBe(plain);
+        });
+
+        it("names the attached images whose file has to be measured", () => {
+            const image = (attrs: string, inner: string): string => `<ac:image ${attrs}>${inner}</ac:image>`;
+            const file = (name: string, holder = ""): string => `<ri:attachment ri:filename="${name}">${holder}</ri:attachment>`;
+            expect(
+                imagesSizedByHeight(
+                    `<table><tr><td>${image('ac:height="250"', file("a.png"))}</td></tr></table>` +
+                        image('ac:height="250"', file("b.png", '<ri:page ri:content-title="Довідник"/>')) +
+                        image('ac:height="250" ac:width="10"', file("c.png")) +
+                        image("", file("d.png")) +
+                        image('ac:height="250"', '<ri:url ri:value="https://img.example.test/e.png"/>'),
+                ),
+            ).toEqual([{ fileName: "a.png" }, { fileName: "b.png", page: { title: "Довідник" } }]);
+        });
+
+        it("lifts a sized image out of text, headings, links and table cells, a cell keeping a link to it", async () => {
+            const image = '<ac:image ac:alt="схема *1*" ac:width="300"><ri:attachment ri:filename="plan.png"/></ac:image>';
+            const shown = '<img alt="схема *1*" src="/api/attachments/att1" width="300">';
+            const link = "[схема \\*1\\*](/api/attachments/att1)";
+            expect(md(`<p>До <strong>жирний ${image}</strong> після</p>`)).toBe(`До **жирний**\n\n${shown}\n\nпісля`);
+            expect(md(`<h2>Схема ${image}</h2>`)).toBe(`### Схема\n\n${shown}`);
+            expect(md(`<p><a href="https://example.test/x">${image}</a></p>`)).toBe(`[схема \\*1\\*](https://example.test/x)\n\n${shown}`);
+            const table = md(`<table><tr><th>Фото</th></tr><tr><td>${image}</td></tr></table>`);
+            expect(table).toContain(link);
+            expect(table.endsWith(`\n\n${shown}`)).toBe(true);
+            expect(await normalizeMarkdown(shown)).toBe(shown);
+        });
+
+        it("leaves code samples of an image alone, inline and in a block", () => {
+            for (const sample of ['<img alt="Logo" src="/logo.png">', '<img alt="Logo" src="/logo.png" width="9">', "![Logo](/logo.png)"]) {
+                const escaped = sample.replace(/</g, "&lt;").replace(/>/g, "&gt;");
+                expect(md(`<p>Тег <strong><code>${escaped}</code></strong> тут</p>`)).toBe(`Тег **\`${sample}\`** тут`);
+                expect(md(`<h2><code>${escaped}</code></h2>`)).toBe(`### \`${sample}\``);
+                expect(md(macro("code", `<ac:plain-text-body><![CDATA[${sample}]]></ac:plain-text-body>`), { withoutHtml: true })).toBe(`\`\`\`\n${sample}\n\`\`\``);
+            }
+        });
+
+        it("writes images without a width for a text shown without HTML", () => {
+            expect(sized('ac:width="300"', { withoutHtml: true })).toBe("![plan.png](/api/attachments/att1)");
+        });
+
+        it("lifts the image of a list inside a table cell as well", () => {
+            const table = md('<table><tr><th>Кроки</th></tr><tr><td><ul><li>Крок <ac:image ac:width="300"><ri:attachment ri:filename="plan.png"/></ac:image></li></ul></td></tr></table>');
+            expect(table).toContain("[plan.png](/api/attachments/att1)");
+            expect(table.endsWith(`\n\n${tag(300)}`)).toBe(true);
+            expect(table.match(/<img/g)).toHaveLength(1);
+        });
+
+        it("refuses a page with the character that marks images, which XML does not allow", () => {
+            expect(() => md("<p>\u00010\u0001</p>")).toThrow("Некоректний формат сторінки");
+            expect(() => md("<p>&#1;0&#1;</p>")).toThrow("Некоректний формат сторінки");
+        });
+
+        it("does not take the same text in a paragraph for an image", () => {
+            expect(md('<p>&lt;img alt="" src="/x" width="1"&gt;</p>')).toBe('\\<img alt="" src="/x" width="1"\\>');
+        });
+    });
+
     it("writes a mention as the person's name, or reports an unknown person", () => {
         const result = convert('<p><ac:link><ri:user ri:userkey="u1"/></ac:link>, <ac:link><ri:user ri:username="ghost"/></ac:link></p>');
         expect(result.markdown).toBe("Олена Тест, ghost");
+        const known = md('<p><ac:link><ri:user ri:userkey="u1"/></ac:link>, <ac:link><ri:user ri:username="ghost"/></ac:link></p>', { userId: (ref) => (ref.userKey === "u1" ? "w1" : undefined) });
+        expect(known).toBe("[@Олена Тест](/u/w1), ghost");
         expect(result.warnings).toEqual([{ code: "user-unknown", detail: "ghost" }]);
     });
 
@@ -248,7 +425,9 @@ describe("macros", () => {
     });
 
     it("keeps a status in the running text", () => {
-        expect(md(`<p>Стан: ${macro("status", param("colour", "Green") + param("title", "Готово"))}.</p>`)).toBe("Стан: **Готово**.");
+        expect(md(`<p>Стан: ${macro("status", param("colour", "Green") + param("title", "Готово"))}.</p>`)).toBe('Стан: <span style="background-color: green">**Готово**</span>.');
+        expect(md(macro("status", param("title", "Чернетка")))).toBe("**Чернетка**");
+        expect(md(macro("status", param("colour", "Red") + param("title", "Стоп")), { withoutHtml: true })).toBe("**Стоп**");
     });
 
     it("keeps the content of layout macros and drops hidden excerpts", () => {
@@ -262,6 +441,15 @@ describe("macros", () => {
             macro("view-file", param("name", '<ri:attachment ri:filename="plan.png"/>')) +
             macro("attachments");
         expect(md(html)).toBe("[Довідник](/p/page1)\n\n[plan.png](/api/attachments/att1)\n\n- [plan.png](/api/attachments/att1)");
+    });
+
+    it("turns a Google Drive file into one link to it, also inside a link, where Confluence puts the macro", () => {
+        const url = "https://docs.google.com/spreadsheets/d/abc_DEF/edit?usp=sharing";
+        const file = (value: string): string => `<ac:macro ac:name="lref-gdrive-file">${param("url", value)}</ac:macro>`;
+        const link = `[https://docs.google.com/spreadsheets/d/abc\\_DEF/edit?usp=sharing](${url})`;
+        expect(convert(`<p>Звіт: <a href="${url}">${file(url)}</a></p>`)).toEqual({ markdown: `Звіт: ${link}`, warnings: [] });
+        expect(md(`<p>${file(`<ri:url ri:value="${url}"/>`)}</p>`)).toBe(link);
+        expect(convert(macro("lref-gdrive-file")).warnings).toEqual([{ code: "macro-unsupported", detail: "lref-gdrive-file" }]);
     });
 
     it("drops navigation silently and view-time lists with a warning", () => {

@@ -191,6 +191,7 @@ export const SECTION_TITLES: Record<string, string> = {
     content: "Контент",
     search: "Пошук",
     ai: "AI",
+    mail: "Пошта (необов'язково)",
     notifications: "Сповіщення і дайджест",
     integrations: "Інтеграції",
     data: "Дані та аудит",
@@ -199,9 +200,9 @@ export const SECTION_TITLES: Record<string, string> = {
 /** Live checks per section: the button calls POST /api/admin/settings/test/:kind. */
 export const SECTION_TESTS: Record<string, { kind: TestKind; label: string }[]> = {
     ai: [{ kind: "ai", label: "Перевірити AI" }],
+    mail: [{ kind: "smtp", label: "Надіслати тестовий лист мені" }],
     notifications: [
         { kind: "telegram", label: "Перевірити Telegram" },
-        { kind: "smtp", label: "Перевірити SMTP" },
         { kind: "webhook", label: "Перевірити webhook" },
     ],
 };

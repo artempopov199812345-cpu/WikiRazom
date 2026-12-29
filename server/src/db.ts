@@ -55,7 +55,8 @@ async function migrate(db: Db) {
     if (await db.one("SELECT 1 FROM attachments WHERE octet_length(data)>0 LIMIT 1")) {
         await db.tx(async t => {
             await t.query("LOCK TABLE attachments IN SHARE ROW EXCLUSIVE MODE");
-            await t.query("INSERT INTO attachment_blobs SELECT sha256,data FROM attachments WHERE octet_length(data)>0 ON CONFLICT DO NOTHING");
+            await t.query(`INSERT INTO attachment_blobs (sha256,data) SELECT DISTINCT ON (sha256) sha256,data FROM attachments WHERE octet_length(data)>0
+                ON CONFLICT (sha256) DO UPDATE SET data=excluded.data WHERE attachment_blobs.data IS NULL`);
             if (await t.one("SELECT 1 FROM attachments a LEFT JOIN attachment_blobs b USING(sha256) WHERE octet_length(a.data)>0 AND (a.data IS DISTINCT FROM b.data OR a.size_bytes<>octet_length(b.data)) LIMIT 1"))
                 throw Error("Помилка перевірки вкладень");
             await t.query("UPDATE attachments SET data=''::bytea WHERE octet_length(data)>0");

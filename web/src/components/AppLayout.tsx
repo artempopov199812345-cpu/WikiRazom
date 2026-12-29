@@ -12,6 +12,8 @@ import { ShortcutsModal } from "./ShortcutsModal";
 import { OnboardingHost } from "./onboarding/OnboardingHost";
 import { SpaceProvider } from "./SpaceContext";
 import { AppPage, LoadingLines } from "./Common";
+import { NoticeBell } from "./notices/NoticeBell";
+import { useUnreadPolling } from "../notices";
 import { AiPanelProvider } from "../ai";
 import { QuickPreferences } from "../settings/QuickPreferences";
 import { usePreferences, useSettings } from "../settings/SettingsProvider";
@@ -70,6 +72,7 @@ export function AppLayout() {
     useEdgeSwipe({ enabled: touchNarrow, open: navOpened, onOpen: navHandlers.open, onClose: navHandlers.close });
     // Applies the saved article text size here, so a page opened straight from a link already has it.
     useReadingFontSize();
+    useUnreadPolling();
 
     return (
         <SpaceProvider>
@@ -99,6 +102,7 @@ export function AppLayout() {
                                     </Group>
                                 </UnstyledButton>
                             </Group>
+                            {isMobile && <NoticeBell asLink />}
                             {isMobile && <QuickPreferences/>}
                             <ActionIcon size="lg" onClick={openSearch} aria-label="Пошук" data-tour="search-header">
                                 <IconSearch size={18} />

@@ -11,6 +11,7 @@
  */
 import { badRequest, notFound } from "../types.js";
 import { detailsDepthChange } from "./collapsible.js";
+import { plainTags } from "./inline-tags.js";
 
 export const FENCE_LINE = /^\s*(```|~~~)/;
 const FENCE_OPEN = /^\s*(`{3,}|~{3,})/;
@@ -91,7 +92,7 @@ export function scanDocument(md: string): ScannedDocument {
         if (inside) return;
         const m = ATX_HEADING.exec(line);
         if (!m) return;
-        const text = (m[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "").trim();
+        const text = plainTags(m[2] ?? "").replace(/(?:^|[ \t]+)#+$/, "").trim();
         raw.push({ text, level: m[1].length, line: index });
     });
 

@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- First-login tour (web/src/components/onboarding): when the person finished or skipped it. NULL until then.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tour_seen_at TIMESTAMPTZ;
+-- Which notifications also go to the person's mail (server/src/notifications.ts).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mail_notifications TEXT NOT NULL DEFAULT 'personal' CHECK (mail_notifications IN ('off', 'personal', 'all'));
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -207,6 +209,10 @@ CREATE TABLE IF NOT EXISTS comments (
 -- is NULL when an agent quotes text without naming a block.
 ALTER TABLE comments ADD COLUMN IF NOT EXISTS anchor_block_id TEXT;
 ALTER TABLE comments ADD COLUMN IF NOT EXISTS anchor_quote TEXT;
+-- A reply names the comment that starts its thread, never another reply. edited_at is NULL while the text is the original.
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS parent_id TEXT REFERENCES comments(id) ON DELETE CASCADE;
+ALTER TABLE comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS comments_parent_idx ON comments(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS audit_log (
     id BIGSERIAL PRIMARY KEY,
@@ -221,7 +227,7 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_ts_idx ON audit_log(ts DESC);
 
--- Attachments: file bytes live in the database, so one dump covers pages and files.
+-- Attachments. The bytes are on disk under their SHA-256 (files.ts); a backup needs the database and that folder.
 -- Access is decided by the page; a soft-deleted row is kept for audit only.
 CREATE TABLE IF NOT EXISTS attachments (
     id TEXT PRIMARY KEY,
@@ -238,9 +244,14 @@ CREATE TABLE IF NOT EXISTS attachments (
 );
 CREATE TABLE IF NOT EXISTS attachment_blobs (
     sha256 TEXT PRIMARY KEY,
-    data BYTEA NOT NULL,
+    data BYTEA,
+    size_bytes INTEGER,
     CHECK (sha256=encode(sha256(data),'hex'))
 );
+-- Earlier versions kept the bytes in "data". moveFilesToDisk (storage.ts) empties it and fills size_bytes: an UPDATE of the
+-- whole table here would read and hash every file at the start.
+ALTER TABLE attachment_blobs ALTER COLUMN data DROP NOT NULL;
+ALTER TABLE attachment_blobs ADD COLUMN IF NOT EXISTS size_bytes INTEGER;
 CREATE INDEX IF NOT EXISTS attachments_digest_idx ON attachments(sha256);
 CREATE INDEX IF NOT EXISTS attachments_page_idx ON attachments(page_id);
 
@@ -492,3 +503,59 @@ CREATE TABLE IF NOT EXISTS import_sources (
 CREATE INDEX IF NOT EXISTS import_sources_target_idx ON import_sources(target_id);
 -- Comments joined the kinds after the table was first made: an older check is replaced, once.
 DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'import_sources_kind_check' AND pg_get_constraintdef(oid) LIKE '%comment%') THEN ALTER TABLE import_sources DROP CONSTRAINT IF EXISTS import_sources_kind_check; ALTER TABLE import_sources ADD CONSTRAINT import_sources_kind_check CHECK (kind IN ('space', 'page', 'attachment', 'comment')); END IF; END $$;
+
+-- Page templates: of one space, or of the whole wiki when space_id is NULL. files lists the files of the text (id in the
+-- text, name, type, size, sha256): a template keeps their bytes in attachment_blobs itself, so it outlives the page it was
+-- made from.
+CREATE TABLE IF NOT EXISTS page_templates (
+    id TEXT PRIMARY KEY,
+    space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    content_md TEXT NOT NULL,
+    files JSONB NOT NULL DEFAULT '[]',
+    created_by_type TEXT NOT NULL,
+    created_by_id TEXT,
+    updated_by_type TEXT NOT NULL,
+    updated_by_id TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS page_templates_space_idx ON page_templates(space_id);
+
+-- Notifications (server/src/notifications.ts). Who follows a page or a space. A person who stopped keeps a row with
+-- active = FALSE, so that taking part in the page again does not make them follow it again.
+CREATE TABLE IF NOT EXISTS watches (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_id TEXT REFERENCES pages(id) ON DELETE CASCADE,
+    space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (num_nonnulls(page_id, space_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS watches_page_idx ON watches(page_id, user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS watches_space_idx ON watches(space_id, user_id);
+-- One row per person and event. mail_at is when its mail is due; NULL when there is none to send. changes counts the
+-- events gathered in the row while it was unread.
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('mention', 'reply', 'comment', 'update', 'new_page', 'acknowledgement', 'proposal_accepted', 'proposal_rejected')),
+    page_id TEXT REFERENCES pages(id) ON DELETE CASCADE,
+    comment_id TEXT REFERENCES comments(id) ON DELETE CASCADE,
+    proposal_id TEXT REFERENCES proposals(id) ON DELETE CASCADE,
+    actor_type TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    changes INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at TIMESTAMPTZ,
+    mail_at TIMESTAMPTZ,
+    mail_attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications(user_id, updated_at DESC, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS notifications_gathered_idx ON notifications(user_id, page_id, kind) WHERE read_at IS NULL AND kind IN ('update', 'acknowledgement');
+CREATE INDEX IF NOT EXISTS notifications_page_idx ON notifications(page_id, kind);
+CREATE INDEX IF NOT EXISTS notifications_comment_idx ON notifications(comment_id) WHERE comment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_proposal_idx ON notifications(proposal_id) WHERE proposal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_mail_idx ON notifications(mail_at) WHERE mail_at IS NOT NULL;

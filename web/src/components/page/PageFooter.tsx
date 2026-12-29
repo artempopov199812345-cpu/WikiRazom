@@ -24,7 +24,7 @@ export function PageFooter({ page }: { page: PageDto }) {
 
     return (
         <div className="page-footer">
-            <AcknowledgementBar pageId={page.id} version={page.version} />
+            <AcknowledgementBar pageId={page.id} version={page.version} loaded={page} />
             <FeedbackBar pageId={page.id} />
 
             {owner && (

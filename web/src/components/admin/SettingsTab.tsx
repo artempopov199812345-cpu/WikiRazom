@@ -12,6 +12,7 @@ import {
     IconCircleCheck,
     IconDatabase,
     IconFileText,
+    IconMail,
     IconPalette,
     IconPlayerPlay,
     IconPlug,
@@ -27,6 +28,7 @@ import { describeError } from "../../format";
 import { notifyError, notifySuccess } from "../../notify";
 import { ConfirmModal, EmptyState, ErrorAlert, LoadingLines, Surface } from "../Common";
 import { SearchField } from "./adminUi";
+import { MailState } from "./settings/MailState";
 import { SettingRow } from "./settings/SettingRow";
 import { leavesSettingsTab } from "./settings/leaveGuard";
 import {
@@ -49,6 +51,7 @@ const SECTION_ICONS: Record<string, TablerIcon> = {
     content: IconFileText,
     search: IconSearch,
     ai: IconSparkles,
+    mail: IconMail,
     notifications: IconBell,
     integrations: IconPlug,
     data: IconDatabase,
@@ -56,7 +59,7 @@ const SECTION_ICONS: Record<string, TablerIcon> = {
 
 const TEST_TITLES: Record<TestKind, string> = {
     ai: "AI",
-    smtp: "SMTP",
+    smtp: "Пошта",
     telegram: "Telegram",
     webhook: "Webhook",
 };
@@ -283,6 +286,15 @@ export function SettingsTab() {
         />
     );
 
+    /** A setting by its label, with its section when that is not the open one. */
+    const labelOf = (key: string): string => {
+        const entry = fieldIndex.get(key);
+        const section = sections.find(({ id }) => id === entry?.sectionId);
+        if (!entry || !section) return key;
+        return section.id === current.id ? entry.field.label : `${entry.field.label} (${titleOf(section)})`;
+    };
+    const mailSwitch = fieldIndex.get("notifications.mailEnabled")?.field;
+
     const testButtons = SECTION_TESTS[current.id] ?? [];
     const currentFieldCount = current.fields.length;
 
@@ -401,6 +413,10 @@ export function SettingsTab() {
                                     </Alert>
                                 );
                             })}
+
+                            {current.id === "mail" && mailSwitch && (
+                                <MailState enabled={savedValue(mailSwitch) === true} labelOf={labelOf} after={[state.data, tests.smtp?.result]} />
+                            )}
 
                             {currentFieldCount > 0 ? (
                                 <Surface flush className="settings-surface">

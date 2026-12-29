@@ -1,11 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, Group, Modal, Select, Stack } from "@mantine/core";
-import { api, type PageDto, type TreeNode } from "../api";
+import { api, type PageDto } from "../api";
 import { useAsync } from "../hooks";
 import { notifyError, notifySuccess } from "../notify";
 import { LoadingLines, ErrorAlert } from "./Common";
-
-const ROOT = "__root__";
+import { branchOf, parentOptions, ROOT, rootOption } from "./tree/parentOptions";
 
 interface MovePageModalProps {
     opened: boolean;
@@ -24,7 +23,12 @@ export function MovePageModal({ opened, onClose, page, onMoved }: MovePageModalP
         if (opened) setTarget(page.parentId ?? ROOT);
     }, [opened, page.parentId]);
 
-    const options = useMemo(() => buildParentOptions(tree.data ?? [], page.id), [tree.data, page.id]);
+    const options = useMemo(() => {
+        const nodes = tree.data ?? [];
+        // Under itself or a page below it, the page would make a loop.
+        const branch = branchOf(nodes, page.id);
+        return [rootOption(), ...parentOptions(nodes, (node) => !branch.has(node.id))];
+    }, [tree.data, page.id]);
 
     const submit = async () => {
         const parentId = target === ROOT ? null : target;
@@ -75,40 +79,4 @@ export function MovePageModal({ opened, onClose, page, onMoved }: MovePageModalP
             </Stack>
         </Modal>
     );
-}
-
-function buildParentOptions(nodes: TreeNode[], movingId: string) {
-    const byId = new Map(nodes.map((node) => [node.id, node]));
-
-    // Exclude the moving page and every page below it to prevent cycles.
-    const excluded = new Set<string>([movingId]);
-    let grew = true;
-    while (grew) {
-        grew = false;
-        for (const node of nodes) {
-            if (node.parentId && excluded.has(node.parentId) && !excluded.has(node.id)) {
-                excluded.add(node.id);
-                grew = true;
-            }
-        }
-    }
-
-    const pathOf = (node: TreeNode): string => {
-        const parts: string[] = [];
-        const seen = new Set<string>();
-        let current: TreeNode | undefined = node;
-        while (current && !seen.has(current.id)) {
-            seen.add(current.id);
-            parts.unshift(current.title || "Без назви");
-            current = current.parentId ? byId.get(current.parentId) : undefined;
-        }
-        return parts.join(" / ");
-    };
-
-    return [
-        { value: ROOT, label: "Корінь простору" },
-        ...nodes
-            .filter((node) => !excluded.has(node.id))
-            .map((node) => ({ value: node.id, label: pathOf(node) })),
-    ];
 }

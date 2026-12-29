@@ -22,7 +22,7 @@ Validation: zod schema generated from the registry; unknown keys refused (400); 
   - A refusal for a feature or configuration reason (AI 403 or 503; dictation 400, 403 or 503) reloads the snapshot and asks the AI and dictation status again, so open tabs follow admin changes without a reload.
 - `GET /api/admin/settings` (workspace admin): `{ sections: [...registry with values, sources, secret hints] }`.
 - `PATCH /api/admin/settings` (admin): `{ values: { key: value | null } }` -> same shape as GET. `null` = reset to env/default (for secrets: clear).
-- `POST /api/admin/settings/test/:kind` (admin): live checks: `ai` (tiny request with the configured key and model), `smtp`, `telegram`, `webhook`, `voice` (one second of silence sent to the configured speech service). Returns `{ ok, message }`; never echoes secrets.
+- `POST /api/admin/settings/test/:kind` (admin): live checks: `ai` (tiny request with the configured key and model), `smtp`, `telegram`, `webhook`, `voice` (one second of silence sent to the configured speech service). `smtp` sends a test letter to the administrator who asks. Returns `{ ok, message }`; never echoes secrets.
 
 ## Field types
 
@@ -33,7 +33,7 @@ Validation: zod schema generated from the registry; unknown keys refused (400); 
 ### general — Загальні
 - `general.workspaceName`: string = "WikiRazom" (public)
 - `general.tagline`: string = "База знань команди" (public)
-- `general.publicUrl`: string = env PUBLIC_URL or "" (public address for the studio's links: project URLs, studio webhooks, agent docs; read at start-up, so a change applies after a restart; empty means localhost)
+- `general.publicUrl`: string = env PUBLIC_URL or "" (public address for links in notification mail and for the studio's links: project URLs, studio webhooks, agent docs; the studio reads it at start-up, so there a change applies after a restart; empty means localhost)
 - `seo.linkPreviewTitles`: boolean = false (admin form only: bots that fetch a link get the page and space names in the card, only for what every employee can read without a grant of their own; never the content, authors or tags; drafts, trashed pages, archived spaces and restricted pages or spaces show the brand; see link-preview.ts)
 - `general.language`: select uk|en = uk (client)
 - `general.timezone`: timezone = "Europe/Kyiv" (admin form only: no code applies it yet; the digest schedule runs on the server's own timezone, set by APP_TZ in Docker, see README)
@@ -144,8 +144,13 @@ Rules:
 - Admin test (`voice`): one second of generated silence is sent to the configured provider; the answer names the model.
 - Security headers of the SPA shell: `Permissions-Policy: microphone=(self), camera=(), geolocation=(), payment=()`; the CSP allows `media-src 'self' blob:` for recorded playback.
 
+### mail — Пошта (необов'язково)
+- `digest.smtpHost`, `digest.smtpPort`, `digest.smtpTls` select starttls|tls|none, `digest.smtpUser`, `digest.smtpPassword` secret, `digest.smtpFrom`: the wiki's mail server and sender. The keys keep their older prefix.
+- `notifications.mailEnabled`: boolean = false (also mails people their notifications, see [notifications.md](notifications.md))
+- `GET /api/admin/settings/mail` (admin): `{ missing, failure }`: the keys still to be filled in before people can be mailed, and why the last letter failed (`{ at, reason, code }`, or null after one has gone out).
+
 ### notifications — Сповіщення і дайджест
-- `digest.enabled`: boolean, `digest.weekday`: select monday..sunday, `digest.time`: time "09:00", plus channel fields mapped from the existing digest env variables (read server/src/digest.ts `digestFromEnv`): Telegram (`digest.telegramBotToken` secret, `digest.telegramChatId`), SMTP (`digest.smtpHost`, `digest.smtpPort`, `digest.smtpUser`, `digest.smtpPassword` secret, `digest.smtpFrom`, `digest.smtpTo` list, `digest.smtpTls` select starttls|tls|none), webhook (`digest.webhookUrl`).
+- `digest.enabled`: boolean, `digest.weekday`: select monday..sunday, `digest.time`: time "09:00", and the channels, which apply at once (server/src/digest.ts `digestConfig`): Telegram (`digest.telegramBotToken` secret, `digest.telegramChatId`), `digest.smtpTo` list (through the server of the mail section), webhook (`digest.webhookUrl`). A channel that is only half filled in is left out.
 
 ### integrations — Інтеграції
 - `webhooks.enabled`: boolean = true

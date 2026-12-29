@@ -14,6 +14,7 @@ import {
     RECENT_DEFAULT,
     VIEWED_DEFAULT,
 } from "../discovery.js";
+import { markPageRead } from "../notifications.js";
 import { actorOf, type RouteCtx } from "./shared.js";
 
 interface PageIdRoute {
@@ -44,6 +45,7 @@ export function registerDiscoveryRoutes(app: FastifyInstance, { db }: RouteCtx):
     // Humans only, and idempotent within the throttle window: 204 whether or not a row was written.
     app.post<PageIdRoute>("/api/discovery/views/:pageId", async (req, reply) => {
         await recordView(db, actorOf(req), req.params.pageId);
+        await markPageRead(db, actorOf(req).id, req.params.pageId);
         return reply.code(204).send();
     });
 

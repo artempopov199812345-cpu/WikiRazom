@@ -13,6 +13,8 @@ export const MCP_TOOLS: McpToolInfo[] = [
     { name: "get_page_tree", level: "read", description: "Дерево сторінок простору" },
     { name: "search", level: "read", description: "Повнотекстовий пошук" },
     { name: "read_page", level: "read", description: "Прочитати сторінку (Markdown)" },
+    { name: "list_templates", level: "read", description: "Шаблони сторінок простору і всієї вікі" },
+    { name: "read_template", level: "read", description: "Прочитати шаблон сторінки (Markdown)" },
     { name: "get_page_history", level: "read", description: "Історія версій сторінки" },
     { name: "list_stale_pages", level: "read", description: "Сторінки з простроченим переглядом" },
     { name: "list_comments", level: "read", description: "Коментарі сторінки" },

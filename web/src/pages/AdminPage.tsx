@@ -115,7 +115,7 @@ function SystemStatus() {
 
 function Storage(){
     const ui=useText();
-    const [data,set]=useState<{bytes:number;blobs:number;quota:number;spaceQuota:number;spaces:{id:string;name:string;files:number;bytes:number}[]}>();
+    const [data,set]=useState<{free:number|null;bytes:number;blobs:number;quota:number;spaceQuota:number;spaces:{id:string;name:string;files:number;bytes:number}[]}>();
     const [failed,fail]=useState(false);
     useEffect(()=>{fetch("/api/admin/storage",{cache:"no-store"}).then(r=>{if(!r.ok) throw Error();return r.json()}).then(set).catch(()=>fail(true))},[]);
     if(failed)return <Alert color="red">{ui("Помилка завантаження","Could not load usage")}</Alert>;
@@ -124,7 +124,7 @@ function Storage(){
     const cap=(n:number)=>n?size(n):"∞";
     return <>
         <Text>{ui("Вкладення вікі","Wiki attachments")} · {size(data.bytes)} / {cap(data.quota)} · {data.blobs} {ui("унікальних файлів","unique files")}</Text>
-        <Text c="dimmed">{ui("Заощаджено","Saved")} {size(Math.max(0,data.spaces.reduce((v,s)=>v+s.bytes,0)-data.bytes))} · {ui("Квота простору","Per space")} {cap(data.spaceQuota)}</Text>
+        <Text c="dimmed">{ui("Заощаджено","Saved")} {size(Math.max(0,data.spaces.reduce((v,s)=>v+s.bytes,0)-data.bytes))} · {ui("Квота простору","Per space")} {cap(data.spaceQuota)}{data.free!==null && <> · {ui("Вільно на диску","Free on disk")} {size(data.free)}</>}</Text>
         <Table><Table.Thead><Table.Tr><Table.Th>{ui("Простір","Space")}</Table.Th><Table.Th>{ui("Файли","Files")}</Table.Th><Table.Th>{ui("Обсяг","Size")}</Table.Th></Table.Tr></Table.Thead>
         <Table.Tbody>{data.spaces.map(s=><Table.Tr key={s.id}><Table.Td>{s.name}</Table.Td><Table.Td>{s.files}</Table.Td><Table.Td>{size(s.bytes)}</Table.Td></Table.Tr>)}</Table.Tbody></Table>
     </>;

@@ -1,7 +1,7 @@
 /*
  * Sticky formatting toolbar of the page editor: always visible above the document, not only on selection.
- * It offers what Markdown can store: block type, bold, italic, underline, strikethrough, inline code, links, undo,
- * redo and the insert menu. Text colour and alignment are left out because Markdown does not keep them.
+ * It offers what the stored Markdown can hold: block type, bold, italic, underline, strikethrough, inline code, colours,
+ * links, undo, redo and the insert menu. Alignment is left out because Markdown does not keep it.
  */
 import { useRef, useEffect, useState, type ReactNode } from "react";
 import type { BlockNoteEditor } from "@blocknote/core";
@@ -39,6 +39,7 @@ import {
     IconUnderline,
 } from "@tabler/icons-react";
 import { insertKind, type InsertKind } from "./blockInsert";
+import { ColorMenu, type ColorStyle } from "./ColorMenu";
 import { insertDictatedText, VoiceButton } from "../voice";
 import { GoogleInsertMenuItems } from "../google/GoogleImportAction";
 
@@ -86,6 +87,7 @@ interface ToolbarSnapshot {
     blockType: string;
     level: number;
     active: Record<string, boolean>;
+    colors: Record<ColorStyle, string>;
     linkUrl: string | null;
 }
 
@@ -106,11 +108,12 @@ function readSnapshot(editor: AnyEditor): ToolbarSnapshot {
     } catch {
         linkUrl = null;
     }
-    const styles = editor.getActiveStyles() as Record<string, boolean | undefined>;
+    const styles = editor.getActiveStyles() as Record<string, boolean | string | undefined>;
     return {
         blockType,
         level,
         active: { bold: !!styles.bold, italic: !!styles.italic, underline: !!styles.underline, strike: !!styles.strike, code: !!styles.code },
+        colors: { textColor: String(styles.textColor || "default"), backgroundColor: String(styles.backgroundColor || "default") },
         linkUrl,
     };
 }
@@ -267,6 +270,8 @@ export function EditorToolbar({
                             </ActionIcon>
                         </Tooltip>
                     ))}
+
+                    <ColorMenu editor={editor} active={snapshot.colors} />
 
                     <Popover opened={linkOpened} onChange={openLink} position="bottom-start" withArrow shadow="md" width={300} trapFocus>
                         <Popover.Target>

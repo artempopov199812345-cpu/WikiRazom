@@ -1,6 +1,7 @@
 import { useText } from "../settings/SettingsProvider";
 import { QuickPreferences } from "../settings/QuickPreferences";
-import { IdentityButton } from "./IdentityButton";
+import { ChangePasswordModal } from "./ChangePasswordModal";
+import { IdentityButton, useIdentityStatus } from "./IdentityButton";
 import { useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
@@ -11,6 +12,7 @@ import {
     IconClockExclamation,
     IconGitPullRequest,
     IconHome,
+    IconKey,
     IconLogout,
     IconMoon,
     IconPlus,
@@ -35,6 +37,7 @@ import { PageTree } from "./PageTree";
 import { CreatePageModal } from "./CreatePageModal";
 import { SpaceIcon } from "./SpaceIcon";
 import { BrandMark } from "./BrandMark";
+import { NoticeBell } from "./notices/NoticeBell";
 import { useAiPanel, useAiStatus } from "../ai";
 import { useAiFeature, useSettings } from "../settings/SettingsProvider";
 
@@ -183,6 +186,7 @@ export function Sidebar({ onNavigate, onSearch }: { onNavigate: () => void; onSe
                     </Group>
                 </UnstyledButton>
 
+                <NoticeBell />
                 <QuickPreferences />
                 </Group>
                 <UnstyledButton onClick={onSearch} className="search-trigger" aria-label={ui("Пошук (Ctrl+K)","Search (Ctrl+K)")} mt={10} data-tour="search">
@@ -303,6 +307,7 @@ function UserMenu() {
     const me = useMe();
     const { logout, setMe } = useAuth();
     const [confirmAll, setConfirmAll] = useState(false);
+    const [passwordOpened, setPasswordOpened] = useState(false);
     const [busy, setBusy] = useState(false);
     const endSessions = async () => {
         setBusy(true);
@@ -360,6 +365,7 @@ function UserMenu() {
             <Menu.Dropdown>
                 <Menu.Label>{me.email}</Menu.Label>
                 <IdentityButton link />
+                <ChangePasswordItem onClick={() => setPasswordOpened(true)} />
                 <Menu.Item
                     leftSection={isDark ? <IconSun size={16} /> : <IconMoon size={16} />}
                     onClick={() => setColorScheme(isDark ? "light" : "dark")}
@@ -380,6 +386,18 @@ function UserMenu() {
             title={ui("Вийти на всіх пристроях?", "Sign out on all devices?")}
             message={ui("Усі ваші сеанси вікі завершаться, включно з цим. Сеанси Keycloak і токени агентів залишаться активними.", "This ends all your wiki sessions, including this one. Keycloak sessions and agent tokens stay active.")}
             confirmLabel={ui("Вийти всюди", "Sign out everywhere")} />
+        <ChangePasswordModal opened={passwordOpened} onClose={() => setPasswordOpened(false)} />
         </>
+    );
+}
+
+/** Left out where people sign in only through the identity provider: the wiki's password does nothing there. */
+function ChangePasswordItem({ onClick }: { onClick: () => void }) {
+    const ui = useText();
+    if (useIdentityStatus().required) return null;
+    return (
+        <Menu.Item leftSection={<IconKey size={16} />} onClick={onClick}>
+            {ui("Змінити пароль", "Change password")}
+        </Menu.Item>
     );
 }

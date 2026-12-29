@@ -9,7 +9,7 @@ import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
-import { backup, restore } from "../scripts/backup-lib.js";
+import { ARCHIVE_VERSION, backup, restore } from "../scripts/backup-lib.js";
 import { readTar } from "../scripts/tar.js";
 
 let tmp: string;
@@ -225,7 +225,7 @@ describe("archive structure (adversarial)", () => {
 
     it("refuses an archive with a format version newer than this program supports", async () => {
         const entries = withManifest(goodEntries, (m) => {
-            m.version = 3;
+            m.version = ARCHIVE_VERSION + 1;
         });
         const file = join(tmp, "future.tar.gz");
         writeFileSync(file, archive(entries));

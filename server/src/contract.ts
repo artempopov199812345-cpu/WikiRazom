@@ -7,6 +7,7 @@
  *   - never returns pages/spaces the actor cannot read (level < "read" = treat as not found).
  * Dates are ISO strings in DTOs.
  */
+import type { NoticeKind } from "./content/notice-text.js";
 import type { Actor, Level } from "./types.js";
 
 /** MCP tools and the minimum level each needs on its target. Token `tools` allowlists pick from these names. */
@@ -16,6 +17,8 @@ export const MCP_TOOLS: { name: string; level: Level; description: string }[] = 
     { name: "get_page_tree", level: "read", description: "Дерево сторінок простору" },
     { name: "search", level: "read", description: "Повнотекстовий пошук" },
     { name: "read_page", level: "read", description: "Прочитати сторінку (Markdown)" },
+    { name: "list_templates", level: "read", description: "Шаблони сторінок простору і всієї вікі" },
+    { name: "read_template", level: "read", description: "Прочитати шаблон сторінки (Markdown)" },
     { name: "get_page_history", level: "read", description: "Історія версій сторінки" },
     { name: "list_stale_pages", level: "read", description: "Сторінки з простроченим переглядом" },
     { name: "list_comments", level: "read", description: "Коментарі сторінки" },
@@ -117,6 +120,29 @@ export interface TreeNode {
     reviewIntervalDays: number | null;
 }
 
+/** A page template, without its text. */
+export interface TemplateDto {
+    id: string;
+    spaceId: string | null; // null for a template of the whole wiki
+    name: string;
+    description: string;
+    updatedAt: string;
+    updatedBy: ActorRef;
+    canManage: boolean; // the actor may change and delete it
+}
+
+/** One deletion in a space's trash: the page someone deleted and the subpages that went with it. */
+export interface TrashItemDto {
+    id: string;
+    title: string;
+    icon: string; // one emoji, or '' for none
+    pages: number; // pages this deletion removed, the page itself included
+    deletedAt: string;
+    deletedBy: ActorRef | null; // null when the audit log no longer holds the deletion
+    parentDeleted: boolean; // the parent page is in the trash too and has to come back first
+    purgeAt: string | null; // when data.trashRetentionDays removes it for good; null while that is off
+}
+
 export interface PageDto {
     id: string;
     spaceId: string;
@@ -210,6 +236,12 @@ export interface AttachmentFileDto extends AttachmentDto {
     data: Uint8Array; // file bytes; only getAttachment returns them (never over MCP)
 }
 
+/** Where the bytes of a file are on the server's disk, or the bytes themselves. */
+export type FileContent = { path: string } | { data: Uint8Array };
+
+/** An attachment to be sent. A path is the server's own: it never leaves it. */
+export type OpenAttachmentDto = AttachmentDto & { content: FileContent };
+
 /**
  * The text a comment is about. `blockId` is null when an agent quotes text without naming a block; `quote` is 1-300
  * characters after cleaning (see cleanAnchorQuote in services.ts).
@@ -217,6 +249,49 @@ export interface AttachmentFileDto extends AttachmentDto {
 export interface CommentAnchor {
     blockId: string | null;
     quote: string;
+}
+
+/** What is mailed to a person: nothing, what is addressed to them, or every notification. */
+export const MAIL_MODES = ["off", "personal", "all"] as const;
+export type MailMode = (typeof MAIL_MODES)[number];
+
+/** Why the last letter to a person was not sent. */
+export interface MailFailure {
+    at: string;
+    reason: string;
+    code: string | null;
+}
+
+/** What an administrator is told about mail to people: the settings still to be filled in, and the last failure. */
+export interface MailStatus {
+    missing: string[];
+    failure: MailFailure | null;
+}
+
+/** A page or a whole space a person follows. */
+export interface WatchTarget {
+    type: "page" | "space";
+    id: string;
+}
+
+export interface NotificationDto {
+    id: string;
+    kind: NoticeKind;
+    at: string;
+    read: boolean;
+    /** Events gathered in this one while it was unread. */
+    changes: number;
+    actor: { type: "user" | "agent"; id: string; name: string } | null;
+    /** The page, or the proposal for a closed one. */
+    title: string;
+    icon: string;
+    /** Null when the person cannot open the page: only a proposal of their own is still shown then. */
+    pageId: string | null;
+    spaceName: string | null;
+    commentId: string | null;
+    proposalId: string | null;
+    /** The start of the comment, as plain text. */
+    excerpt: string;
 }
 
 export interface CommentDto {
@@ -228,6 +303,10 @@ export interface CommentDto {
     createdAt: string;
     /** Null for a comment without an inline anchor. */
     anchor: CommentAnchor | null;
+    /** The comment that starts the thread this one replies in; null for a comment that starts one. */
+    parentId: string | null;
+    /** When the author last changed the text; null while it is the original. */
+    editedAt: string | null;
 }
 
 export interface SearchHit {
@@ -348,19 +427,37 @@ export interface Services {
     getPage(a: Actor, id: string): Promise<PageDto>; // needs read
     // The ids among these the actor may read now. Missing, deleted, archived and hidden ids are left out, the same way getPage refuses them. One set-based check: no page bodies are read.
     visiblePageIds(a: Actor, ids: string[]): Promise<Set<string>>;
+    // With templateId (a template of the space or of the whole wiki) the text is the template's unless contentMd is given; the
+    // files of the template the text shows become files of the page.
     // create needs "edit" on parent page, or on the space when parentId is null
-    createPage(a: Actor, i: { spaceId: string; parentId?: string | null; title: string; contentMd?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
+    createPage(a: Actor, i: { spaceId: string; parentId?: string | null; title: string; contentMd?: string; templateId?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
     // needs "edit"; baseVersion must equal current version else 409 conflict. Creates a revision. Icon and cover alone need no
     // baseVersion and write no revision (they are changed in place, like a tag change without a new version).
     updatePage(a: Actor, id: string, i: { baseVersion?: number; title?: string; contentMd?: string; status?: "draft" | "published"; tags?: string[]; reviewIntervalDays?: number | null; ownerId?: string | null; icon?: string; cover?: string; message?: string }): Promise<PageDto>;
+    // needs "read" on the page and "edit" on the new parent, or on the space when parentId is null. Copies the text, tags, icon,
+    // cover and files, with withSubpages also of the subpages the actor sees; links between copied pages lead to the copies.
+    // History, comments and permissions stay behind, except denials: the copy stays closed to those the page was closed to.
+    copyPage(a: Actor, id: string, i: { spaceId: string; parentId?: string | null; title?: string; withSubpages?: boolean }): Promise<PageDto>;
     // needs "edit" on page and on the new parent/space; no cycles
     movePage(a: Actor, id: string, i: { parentId: string | null; position?: number }): Promise<PageDto>;
     deletePage(a: Actor, id: string): Promise<void>; // needs "admin" on page; soft delete incl. subtree
+    // deletions the actor could undo, latest first: "admin" on every page of each, the same rule as deletePage
+    listTrash(a: Actor, spaceId: string): Promise<TrashItemDto[]>;
+    // brings back a page of listTrash with everything its deletion removed, to its old place; 409 while its parent is in the trash
+    undeletePage(a: Actor, id: string): Promise<PageDto>;
     verifyPage(a: Actor, id: string, i: { baseVersion: number }): Promise<PageDto>; // needs "edit"; baseVersion must equal the current version (else 409); sets verified_at=now, verified_by
     // readable stale pages, most overdue first; summaries (no bodies). limit default 50 (max 201 internally, see routes); cursor from the last item
     listStale(a: Actor, i?: { spaceId?: string; limit?: number; cursor?: string }): Promise<PageSummaryDto[]>;
     countStale(a: Actor, i?: { spaceId?: string }): Promise<number>;
     exportSpace(a: Actor, spaceId: string): Promise<{ path: string; contentMd: string }[]>; // readable pages as markdown files, path from title tree
+
+    // ---- page templates: for everyone with read on the space, changed by its admins; those of the whole wiki (spaceId null)
+    // are for everyone but tokens limited to certain pages, changed by workspace admins. The text and its files are taken from a page the actor can read.
+    listTemplates(a: Actor, spaceId: string): Promise<TemplateDto[]>; // of the space first, then of the whole wiki
+    getTemplate(a: Actor, id: string): Promise<TemplateDto & { contentMd: string }>;
+    createTemplate(a: Actor, i: { spaceId?: string | null; pageId: string; name: string; description?: string }): Promise<TemplateDto>;
+    updateTemplate(a: Actor, id: string, i: { pageId?: string; name?: string; description?: string }): Promise<TemplateDto>;
+    deleteTemplate(a: Actor, id: string): Promise<void>;
 
     // ---- revisions
     listRevisions(a: Actor, pageId: string, i?: { limit?: number }): Promise<RevisionDto[]>; // newest first; limit keeps the newest N
@@ -383,14 +480,17 @@ export interface Services {
     // ---- comments
     listComments(a: Actor, pageId: string, i?: { limit?: number; cursor?: string }): Promise<CommentDto[]>; // needs read; oldest first, 100 per page by default
     countComments(a: Actor, pageId: string): Promise<number>; // needs read
-    addComment(a: Actor, pageId: string, body: string, anchor?: CommentAnchor | null): Promise<CommentDto>; // needs "comment"; anchor optional
-    resolveComment(a: Actor, commentId: string, resolved: boolean): Promise<CommentDto>; // author or "edit"
+    addComment(a: Actor, pageId: string, body: string, anchor?: CommentAnchor | null, parentId?: string | null): Promise<CommentDto>; // needs "comment"; a reply (parentId) has no anchor, one to a reply joins its thread, and one to a resolved thread opens it
+    updateComment(a: Actor, commentId: string, body: string): Promise<CommentDto>; // its author, with "comment"
+    deleteComment(a: Actor, commentId: string): Promise<void>; // its author while nobody else has replied, or "admin"; the replies go with it
+    resolveComment(a: Actor, commentId: string, resolved: boolean): Promise<CommentDto>; // of a whole thread, by its first comment: author or "edit"
 
     // ---- attachments: files stored in the database; access follows the page.
     // upload and delete need "edit" on the page, list and download need "read". Unreadable page -> 404.
     uploadAttachment(a: Actor, pageId: string, i: { fileName: string; mimeType: string; data: Uint8Array }): Promise<AttachmentDto>;
     listAttachments(a: Actor, pageId: string): Promise<AttachmentDto[]>;
-    getAttachment(a: Actor, id: string): Promise<AttachmentFileDto>;
+    getAttachment(a: Actor, id: string): Promise<AttachmentFileDto>; // whole in memory
+    openAttachment(a: Actor, id: string): Promise<OpenAttachmentDto>; // the same access, for a download
     deleteAttachment(a: Actor, id: string): Promise<void>; // soft delete
 
     // ---- search (full text + trigram on title), readable pages only
@@ -412,6 +512,11 @@ export interface Services {
     /** With `passwordHash` (an import only, never from the API): the hash another system made, kept until the next sign-in. */
     createUser(a: Actor, i: { email: string; name: string; isAdmin?: boolean; disabled?: boolean } & ({ password: string } | { passwordHash: string })): Promise<UserDto>;
     updateUser(a: Actor, id: string, i: { name?: string; isAdmin?: boolean; disabled?: boolean; password?: string }): Promise<UserDto>;
+    /**
+     * People only: the actor's own password. `verifiedHash` is the stored hash the caller checked the current password
+     * against; a password changed since then is a 409. Ends the person's sessions except `keepSession` (a session token).
+     */
+    changePassword(a: Actor, i: { password: string; verifiedHash: string; keepSession?: string }): Promise<void>;
     listGroups(a: Actor): Promise<GroupDto[]>;
     createGroup(a: Actor, i: { name: string; description?: string }): Promise<GroupDto>;
     // not allowed for "everyone". expected: the membership the caller saw; when given and the group has changed since, 409 (no overwrite)
