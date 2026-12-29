@@ -2,11 +2,11 @@
  * Live checks behind POST /api/admin/settings/test/:kind. Each check uses the configured values and returns only
  * `{ ok, message }`. Secrets (keys, tokens, passwords) and upstream response bodies are never echoed or logged.
  */
-import { isIP, connect as netConnect, type Socket } from "node:net";
-import { connect as tlsConnect } from "node:tls";
 import { postBody } from "../outbound.js";
+import { mailFailure, sendMail } from "../smtp.js";
 import { checkVoice } from "../voice.js";
 import { GOOGLE_CLIENT_ID } from "./registry.js";
+import { smtpSettings } from "./smtp.js";
 import type { SettingsStore } from "./store.js";
 
 export const CHECK_KINDS = ["ai", "smtp", "telegram", "webhook", "voice", "google"] as const;
@@ -24,13 +24,13 @@ const ANTHROPIC_VERSION = "2023-06-01";
 const fail = (message: string): CheckResult => ({ ok: false, message });
 const isTimeout = (err: unknown): boolean => err instanceof Error && err.name === "TimeoutError";
 
-/** Runs one live check. Unknown kinds are rejected by the caller. */
-export async function runCheck(kind: CheckKind, store: SettingsStore): Promise<CheckResult> {
+/** Runs one live check; the mail check writes to `mailTo`. Unknown kinds are rejected by the caller. */
+export async function runCheck(kind: CheckKind, store: SettingsStore, mailTo: string): Promise<CheckResult> {
     switch (kind) {
         case "ai":
             return checkAi(store);
         case "smtp":
-            return checkSmtp(store);
+            return checkSmtp(store, mailTo);
         case "telegram":
             return checkTelegram(store);
         case "webhook":
@@ -77,64 +77,26 @@ async function checkAi(store: SettingsStore): Promise<CheckResult> {
     return fail(`AI-сервіс повернув помилку (HTTP ${res.status})`);
 }
 
-/** Connects and sends EHLO. No login, no mail: a check that the server is reachable and speaks SMTP. */
-async function checkSmtp(store: SettingsStore): Promise<CheckResult> {
-    const host = store.get("digest.smtpHost").trim();
-    if (!host) return fail("Не вказано SMTP-сервер");
-    const mode = store.get("digest.smtpTls");
-    const secure = mode === "tls" || mode === "none" ? mode : "starttls";
-    return smtpEhlo({ host, port: store.get("digest.smtpPort"), secure }, CHECK_TIMEOUT_MS);
-}
-
-export function smtpEhlo(
-    target: { host: string; port: number; secure: "starttls" | "tls" | "none" },
-    timeoutMs: number,
-): Promise<CheckResult> {
-    return new Promise<CheckResult>((resolve) => {
-        let settled = false;
-        let buffer = "";
-        let stage: "greeting" | "ehlo" = "greeting";
-        const socket: Socket =
-            target.secure === "tls"
-                ? tlsConnect({ host: target.host, port: target.port, servername: isIP(target.host) ? undefined : target.host })
-                : netConnect({ host: target.host, port: target.port });
-        const where = `${target.host}:${target.port}`;
-        const finish = (result: CheckResult): void => {
-            if (settled) return;
-            settled = true;
-            socket.destroy();
-            resolve(result);
-        };
-        socket.setTimeout(timeoutMs, () => finish(fail(`SMTP-сервер не відповів вчасно (${where})`)));
-        socket.on("error", (err) => {
-            const code = (err as NodeJS.ErrnoException).code ?? "помилка";
-            finish(fail(`Не вдалося з'єднатися з SMTP-сервером (${code})`));
-        });
-        socket.on("close", () => finish(fail("SMTP-сервер закрив з'єднання")));
-        socket.on("data", (chunk: Buffer) => {
-            buffer += chunk.toString("latin1");
-            const reply = completeReply(buffer);
-            if (!reply) return;
-            buffer = "";
-            if (stage === "greeting") {
-                if (reply.code !== 220) return finish(fail(`SMTP-сервер не готовий (код ${reply.code})`));
-                stage = "ehlo";
-                socket.write("EHLO wikirazom\r\n");
-                return;
-            }
-            if (reply.code === 250) finish({ ok: true, message: `SMTP-сервер відповів на EHLO (${where})` });
-            else finish(fail(`SMTP-сервер відхилив EHLO (код ${reply.code})`));
-        });
-    });
-}
-
-/** The code of the first complete SMTP reply (a line "NNN " ends a multi-line reply), or null while incomplete. */
-function completeReply(text: string): { code: number } | null {
-    const lines = text.split("\r\n");
-    for (const line of lines.slice(0, -1)) {
-        if (/^\d{3} /.test(line)) return { code: Number(line.slice(0, 3)) };
+/** Mails the administrator who asks: that shows the login, the sender and the delivery work, not only the connection. */
+async function checkSmtp(store: SettingsStore, to: string): Promise<CheckResult> {
+    const smtp = smtpSettings(store);
+    if (!smtp) return fail("Не вказано SMTP-сервер");
+    if (!smtp.from) return fail("Не вказано адресу відправника");
+    const say = (uk: string, en: string): string => (store.get("general.language") === "en" ? en : uk);
+    try {
+        await sendMail(
+            { ...smtp, timeoutMs: CHECK_TIMEOUT_MS },
+            {
+                to: [to],
+                subject: `[${store.get("general.workspaceName")}] ${say("Тестовий лист", "Test letter")}`,
+                text: say("Пошта вікі працює. Цей лист надіслано з налаштувань вікі.", "The wiki's mail works. This letter was sent from the wiki's settings."),
+            },
+        );
+    } catch (err) {
+        const { reason, code } = mailFailure(err);
+        return fail(code ? `${reason} (${code})` : reason);
     }
-    return null;
+    return { ok: true, message: `Лист надіслано на ${to}` };
 }
 
 /** Telegram getMe: the token is valid and the bot is reachable. The token travels in the URL and is never echoed. */

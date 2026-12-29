@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
+import { mailStatus, rememberMailFailure } from "../notification-mail.js";
 import { CHECK_KINDS, type CheckKind, runCheck } from "../settings/checks.js";
 import type { SettingsStore } from "../settings/store.js";
 import { type Actor, badRequest, forbidden } from "../types.js";
@@ -13,7 +14,7 @@ const patchBody = z.object({
  * Workspace settings endpoints (docs/settings.md). Values are validated and audited by the store; secrets never
  * leave the server, and every response is built from the registry's scopes.
  */
-export function registerSettingsRoutes(app: FastifyInstance, _ctx: RouteCtx, store: SettingsStore): void {
+export function registerSettingsRoutes(app: FastifyInstance, { db }: RouteCtx, store: SettingsStore): void {
     // No session: only fields with scope public (login screen and branding).
     app.get("/api/settings/public", { config: { public: true } }, async () => {
         await store.ready;
@@ -42,10 +43,19 @@ export function registerSettingsRoutes(app: FastifyInstance, _ctx: RouteCtx, sto
     });
 
     app.post<{ Params: { kind: string } }>("/api/admin/settings/test/:kind", async (req) => {
-        adminOf(req);
+        const { email } = adminOf(req);
         const kind = checkKindOf(req.params.kind);
         await store.ready;
-        return runCheck(kind, store);
+        const result = await runCheck(kind, store, email);
+        if (kind === "smtp" && result.ok) await rememberMailFailure(db, null);
+        return result;
+    });
+
+    /** What keeps the wiki from mailing people (docs/notifications.md). */
+    app.get("/api/admin/settings/mail", async (req) => {
+        adminOf(req);
+        await store.ready;
+        return mailStatus(db, store);
     });
 }
 

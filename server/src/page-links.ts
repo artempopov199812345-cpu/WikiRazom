@@ -1,6 +1,40 @@
 import type { Db } from "./db.js";
+import { marked } from "marked";
 import { spacesAccessBatch, pageLevel } from "./permissions.js";
 import { type Actor, atLeast, notFound } from "./types.js";
+
+/** A link to a page, in Markdown or in the HTML of a table cell or a collapsible title. */
+const PAGE_LINK = /(?:\]\(|<a href=")\/p\/([a-z0-9_-]{1,100})(?=[#?\s)"])/gi;
+
+const PAGE_OR_FILE = /(\/p\/|\/api\/attachments\/)([a-z0-9_-]{1,100})/gi;
+
+/** Text of a copied page: links to the pages and files copied with it lead to their copies, all others stay. */
+export function relinkCopy(text: string, pageIds: ReadonlyMap<string, string>, fileIds: ReadonlyMap<string, string>): string {
+    return text.replace(PAGE_OR_FILE, (link, path: string, id: string) => {
+        const copy = (path === "/p/" ? pageIds : fileIds).get(id);
+        return copy ? path + copy : link;
+    });
+}
+
+/** Ids of the files a text shows or links to. */
+export function fileIdsIn(text: string): Set<string> {
+    const ids = new Set<string>();
+    if (!text.includes("/api/attachments/")) return ids;
+    const collect = (url: string) => {
+        const id = /^\/api\/attachments\/([\w-]{1,100})(?:[?#]|$)/.exec(url)?.[1];
+        if (id) ids.add(id);
+    };
+    // Лише посилання й зображення. Приклади коду та звичайний текст не переносять файлів.
+    marked.walkTokens(marked.lexer(text), (token) => {
+        if (token.type === "link" || token.type === "image") collect(token.href);
+        if (token.type !== "html") return;
+        // Формати редактора для таблиць, заголовків details і зображень із розміром.
+        const html = token.raw.replace(/<!--[\s\S]*?(?:-->|$)/g, "");
+        if (!/^\s*<(?:table>|details>|summary>|figure>|img |a )/.test(html)) return;
+        for (const match of html.matchAll(/<(?:a href|img(?: alt="[^"]*")? src)="([^"]+)"/g)) collect(match[1]);
+    });
+    return ids;
+}
 
 export async function syncLinks(db: Db, pageId: string, text: string, isNew: boolean) {
     if (!isNew) await db.query("DELETE FROM page_links WHERE source_id=$1", [pageId]);
@@ -11,7 +45,7 @@ export async function syncLinks(db: Db, pageId: string, text: string, isNew: boo
         const mark = line.match(/^\s*(```|~~~)/)?.[1];
         if (mark) { if (!fence || fence === mark) fence = fence ? "" : mark; continue; }
         if (fence) continue;
-        for (const match of line.replace(/`[^`]*`/g, "").matchAll(/\]\(\/p\/([a-z0-9_-]{1,100})(?=[#?\s)])/gi)) {
+        for (const match of line.replace(/`[^`]*`/g, "").matchAll(PAGE_LINK)) {
             if (match[1] !== pageId) ids.add(match[1]);
         }
     }

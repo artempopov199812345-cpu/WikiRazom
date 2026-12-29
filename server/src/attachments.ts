@@ -5,6 +5,7 @@
  * streaming a file.
  */
 import { createHash } from "node:crypto";
+import { imageSize } from "image-size";
 import { settingValue } from "./settings/store.js";
 import { AppError, badRequest } from "./types.js";
 
@@ -66,6 +67,16 @@ const ALLOWED: AllowedType[] = [
 
 export const ALLOWED_MIME_TYPES: readonly string[] = ALLOWED.map((t) => t.mime);
 
+/** Size of an image in pixels, as shown (a photo may be stored turned), or undefined when its header does not tell. */
+export function pixelSize(data: Uint8Array): { width: number; height: number } | undefined {
+    try {
+        const { width, height, orientation = 1 } = imageSize(data);
+        return orientation >= 5 ? { width: height, height: width } : { width, height };
+    } catch {
+        return undefined;
+    }
+}
+
 /** Browsers render these types themselves; they are the only ones sent with Content-Disposition inline. */
 export const isInlineType = (mime: string): boolean => ALLOWED.find((t) => t.mime === mime)?.inline ?? false;
 
@@ -86,13 +97,18 @@ export interface CheckedUpload {
     data: Buffer;
 }
 
-/** Validates an upload: allowlisted type, size limit, and content that matches the declared type. */
+// The workspace may allow fewer types than the rules know (content.allowedUploadTypes).
+const permitted = (type: AllowedType): boolean => settingValue("content.allowedUploadTypes").includes(type.mime);
+
+/**
+ * Validates an upload: allowlisted type, size limit, and content that matches the declared type. An image whose bytes
+ * are another allowed image type (a JPEG named .png) is taken as that type.
+ */
 export function checkUpload(input: UploadInput): CheckedUpload {
     const mime = String(input.mimeType ?? "").split(";")[0].trim().toLowerCase();
     if (mime === "image/svg+xml") throw badRequest("SVG-файли не можна завантажувати: вони можуть містити скрипти");
-    const rule = ALLOWED.find((t) => t.mime === mime);
-    // The workspace may allow fewer types than the rules know (content.allowedUploadTypes).
-    if (!rule || !settingValue("content.allowedUploadTypes").includes(rule.mime)) {
+    const declared = ALLOWED.find((t) => t.mime === mime);
+    if (!declared || !permitted(declared)) {
         throw badRequest(`Тип файлу не дозволено: ${mime || "невідомий"}`);
     }
 
@@ -102,7 +118,8 @@ export function checkUpload(input: UploadInput): CheckedUpload {
     if (data.length > limit) {
         throw new AppError(413, "too_large", `Файл завеликий: максимум ${formatSize(limit)}`);
     }
-    if (!rule.matches(data)) throw badRequest(`Вміст файлу не відповідає типу ${rule.mime}`);
+    const rule = declared.matches(data) ? declared : declared.inline ? ALLOWED.find((t) => t.inline && permitted(t) && t.matches(data)) : undefined;
+    if (!rule) throw badRequest(`Вміст файлу не відповідає типу ${declared.mime}`);
 
     return { fileName: sanitizeFileName(input.fileName, rule.ext), mimeType: rule.mime, data };
 }

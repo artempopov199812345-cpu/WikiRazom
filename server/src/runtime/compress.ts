@@ -5,7 +5,7 @@
  * already encoded ones, partial (Range) ones, SSE streams and binary types are sent as they are.
  */
 import { createHash } from "node:crypto";
-import type { Readable } from "node:stream";
+import { pipeline, type Readable } from "node:stream";
 import { constants, createBrotliCompress, createGzip, type BrotliCompress, type Gzip } from "node:zlib";
 
 export const COMPRESS_MIN_BYTES = 1024;
@@ -72,9 +72,7 @@ export function encodeBody(body: string | Buffer, encoding: Encoding): Readable 
     return encoder;
 }
 
-/** Wraps a stream payload (static files, attachments) in the same transform. */
+/** Wraps a stream payload (static files, attachments) in the same transform. Whichever of the two ends early closes the other. */
 export function encodeStream(stream: Readable, encoding: Encoding): Readable {
-    const encoder = createEncoder(encoding);
-    stream.on("error", (err) => encoder.destroy(err));
-    return stream.pipe(encoder);
+    return pipeline(stream, createEncoder(encoding), () => undefined);
 }

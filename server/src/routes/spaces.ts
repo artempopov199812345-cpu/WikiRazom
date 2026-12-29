@@ -64,6 +64,8 @@ export function registerSpaceRoutes(app: FastifyInstance, { db, services }: Rout
 
     app.get<SpaceIdRoute>("/api/spaces/:id/pages-meta", async (req) => services.getPagesMeta(actorOf(req), req.params.id));
 
+    app.get<SpaceIdRoute>("/api/spaces/:id/trash", async (req) => services.listTrash(actorOf(req), req.params.id));
+
     async function requireExport() {
         const settings = settingsFor(db);
         await settings.ready;

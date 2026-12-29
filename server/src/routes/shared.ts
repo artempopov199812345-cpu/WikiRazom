@@ -12,6 +12,8 @@ declare module "fastify" {
     interface FastifyContextConfig {
         /** Route is reachable without a session or token (health, login). */
         public?: boolean;
+        /** The page sends it by itself: it does not keep an idle session alive. */
+        automatic?: boolean;
     }
 }
 

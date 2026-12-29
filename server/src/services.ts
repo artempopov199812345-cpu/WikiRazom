@@ -7,12 +7,14 @@
  *
  * Inside `db.tx(async (t) => ...)` only `t` is used (PGlite is single-connection).
  */
-import { syncLinks } from "./page-links.js";
+import { readFile } from "node:fs/promises";
+import { forgetComments } from "./import/sources.js";
+import { fileIdsIn, relinkCopy, syncLinks } from "./page-links.js";
 import { semanticHits } from "./semantic.js";
 import { scanFile } from "./scanner.js";
-import { storeBlob, collectBlobs } from "./storage.js";
+import { attachStored, collectBlobs, filesOf, lockBlobs, type StoredFile, storeBlob, storedFile } from "./storage.js";
 import { checkUpload, sha256Hex } from "./attachments.js";
-import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash } from "./auth.js";
+import { agentsEnabled, createAgentToken, effectiveTokenLevel, forgetAgent, forgetToken, forgetUser, hashPassword, isPasswordHash, sha256 } from "./auth.js";
 import { type Db, newId } from "./db.js";
 import { settingsFor } from "./settings/store.js";
 import { isPlausibleEmail, normalizeEmail, normalizeName } from "./identity.js";
@@ -21,15 +23,18 @@ import { MCP_TOOLS } from "./contract.js";
 import { checkWebhookTarget, deliverTest, newWebhookSecret, normalizeEvents, parseWebhookUrl, type WebhookRow } from "./webhooks.js";
 import { normalizeMarkdown } from "./markdown.js";
 import { checkCover, checkIcon } from "./content/covers.js";
+import { plainTags } from "./content/inline-tags.js";
 import { IN_PROCESS_MAX_CHARS, lineDiffAsync, mergeResultAsync, type MergeResult } from "./text-ops.js";
 import { countChangedLines, proposalLines } from "./proposal-stats.js";
 import { runSearch } from "./search/run.js";
 import { scheduleIndex, startSearchIndexer } from "./search/indexer.js";
-import { computeLevels, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
+import { computeLevels, explicitLevel, type GrantRow as AccessGrant, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceAccessWithTrash, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
 import { DEFAULT_PAGE, decodeCursor, MAX_PAGE } from "./cursor.js";
 import { EXCERPT_SOURCE_CHARS, excerptOf } from "./discovery.js";
+import { type NoticePage, type Notices, wikiNotices } from "./notifications.js";
 import { pluralUk } from "./plural.js";
 import type {
+    TemplateDto,
     ActorRef,
     AgentDto,
     AttachmentDto,
@@ -82,6 +87,8 @@ const MAX_EXPORT_TRAIL_CHARS = 480;
 export const MAX_PINNED = 6;
 const MAX_OWNERS = 5;
 const MAX_PAGE_META = 2000;
+/** Pages one copy may make: they are all written in one transaction, which holds the tree of the space. */
+export const MAX_COPY_PAGES = 500;
 /** Showcase card excerpts are shorter than the discovery ones (160). */
 const START_EXCERPT_CHARS = 140;
 
@@ -92,8 +99,10 @@ const START_EXCERPT_CHARS = 140;
 const WRITE_TOOL = {
     createPage: "create_page",
     updatePage: "update_page",
+    copyPage: "create_page",
     movePage: "update_page",
     deletePage: "update_page",
+    undeletePage: "update_page",
     verifyPage: "update_page",
     restoreRevision: "update_page",
     uploadAttachment: "update_page",
@@ -105,6 +114,8 @@ const WRITE_TOOL = {
     proposeCreate: "propose_new_page",
     addComment: "add_comment",
     resolveComment: "add_comment",
+    updateComment: "add_comment",
+    deleteComment: "add_comment",
 } as const;
 
 function requireTool(a: Actor, tool: string): void {
@@ -234,6 +245,8 @@ interface CommentRow {
     created_at: DbDate;
     anchor_block_id: string | null;
     anchor_quote: string | null;
+    parent_id: string | null;
+    edited_at: DbDate | null;
 }
 
 interface GrantRow {
@@ -455,6 +468,7 @@ function assertWorkspaceAdmin(a: Actor): void {
 const byOf = (a: Actor): Author => ({ type: a.type, id: a.id });
 const isAuthor = (a: Actor, r: { author_type: string; author_id: string | null }): boolean =>
     r.author_type === a.type && r.author_id === a.id;
+const authorOf = (r: { author_type: string; author_id: string | null }): Author => ({ type: r.author_type === "agent" ? "agent" : "user", id: r.author_id ?? "" });
 
 /** Review interval deadline in epoch ms: (verified_at ?? updated_at) + interval. Null without interval. */
 function reviewDueMs(row: Pick<PageRow, "review_interval_days" | "verified_at" | "updated_at">): number | null {
@@ -519,7 +533,7 @@ function exportTrail(segments: string[]): string {
 
 /** Plain text of Markdown for snippets. Linear in the input size. */
 export function stripMarkdown(md: string): string {
-    return stripLinks(md)
+    return stripLinks(plainTags(md))
         .replace(/[#*`>[\]()_]/g, "")
         .replace(/\s+/g, " ")
         .trim();
@@ -832,11 +846,11 @@ async function lockPage(t: Db, id: string): Promise<PageRow> {
 }
 
 /**
- * Serializes every tree change in one space. Called first inside a write transaction: creates, moves and
- * deletes wait for each other, so positions are allocated against committed siblings and a delete's subtree
+ * Serializes every tree change in one space. Called first inside a write transaction: creates, moves, deletes, restores
+ * and purges wait for each other, so positions are allocated against committed siblings and a delete's subtree
  * snapshot cannot miss a child that a concurrent create just added.
  */
-async function lockSpaceTree(t: Db, spaceId: string): Promise<void> {
+export async function lockSpaceTree(t: Db, spaceId: string): Promise<void> {
     // NO KEY UPDATE серіалізує зміни дерева, але не блокує KEY SHARE зовнішнього ключа Studio.
     await t.one("SELECT id FROM spaces WHERE id = $1 FOR NO KEY UPDATE", [spaceId]);
 }
@@ -852,6 +866,27 @@ async function lockLiveParent(t: Db, spaceId: string, parentId: string): Promise
     );
     if (!parent) throw notFound("Батьківську сторінку не знайдено");
     if (parent.space_id !== spaceId) throw badRequest("Батьківська сторінка належить іншому простору");
+}
+
+interface NewPagePlace {
+    level: Level;
+    /** What the new page inherits its access from, the nearest first: its parent, the pages above it, the space. */
+    path: string[];
+}
+
+/** Where a new page goes, once the actor may edit its parent there, or the space itself for a top-level page. */
+async function placeForNewPage(s: Scope, spaceId: string, parentId: string | null): Promise<NewPagePlace> {
+    if (!parentId) return { level: (await spaceFor(s, spaceId, "edit")).level, path: [spaceId] };
+    const parent = await readPage(s, parentId, "edit");
+    if (parent.row.space_id !== spaceId) throw badRequest("Батьківська сторінка належить іншому простору");
+    return { level: parent.level, path: accessPath(parent.view, parent.row) };
+}
+
+/** The page, the pages above it and their space: the resources whose permissions decide on the page, the nearest first. */
+function accessPath(view: PageView, row: Pick<PageRow, "id" | "space_id">): string[] {
+    const path = new Set<string>();
+    for (let id: string | null | undefined = row.id; id && !path.has(id); id = view.pages.get(id)?.parent_id) path.add(id);
+    return [...path, row.space_id];
 }
 
 async function nextPosition(db: Db, spaceId: string, parentId: string | null): Promise<number> {
@@ -903,6 +938,147 @@ function subtreeIds(live: { id: string; parent_id: string | null }[], rootId: st
         }
     }
     return out;
+}
+
+/** A page and the pages below it as the actor sees them in the tree: a page under one they cannot read is not shown there. */
+async function readableBranch(s: Scope, root: PageRow): Promise<string[]> {
+    const { pages, levels } = await spaceFor(s, root.space_id);
+    return subtreeIds(sortPages(pages).filter((page) => atLeast(levels.get(page.id) ?? "none", "read")), root.id);
+}
+
+/**
+ * Denials of the copied pages stay on their copies, so copying never opens a page to those it was closed to. The first copy
+ * also gets those its page inherits, unless they hold in its new place as well. Permissions that widen access stay
+ * behind: giving them takes an admin. The copier keeps the level of the new place on every copy with a denial.
+ */
+async function copyDenials(t: Db, a: Actor, pageIds: ReadonlyMap<string, string>, sourcePath: readonly string[], place: NewPagePlace): Promise<void> {
+    const grants = await t.query<AccessGrant>(
+        "SELECT resource_type, resource_id, principal_type, principal_id, level FROM grants WHERE resource_id = ANY($1::text[])",
+        [[...pageIds.keys(), ...sourcePath, ...place.path]],
+    );
+    const rootId = sourcePath[0];
+    const isCopier = (grant: (typeof grants)[number]) => grant.principal_type === a.type && grant.principal_id === a.id;
+    const denials = new Map<string, typeof grants>();
+    for (const pageId of pageIds.keys()) {
+        if (pageId !== rootId) denials.set(pageId, grants.filter((grant) => grant.resource_id === pageId));
+    }
+    // The nearest rule for a principal hides the ones above it.
+    const nearest = new Map<string, (typeof grants)[number]>();
+    for (const id of sourcePath) {
+        for (const grant of grants.filter((item) => item.resource_id === id)) {
+            const principal = `${grant.principal_type}:${grant.principal_id}`;
+            if (!nearest.has(principal)) nearest.set(principal, grant);
+        }
+    }
+    const denied = [...nearest.values()].filter((grant) => grant.level === "none");
+    const shared = denied.filter((grant) => place.path.includes(grant.resource_id));
+    const own = denied.filter((grant) => !place.path.includes(grant.resource_id));
+    if (shared.length) {
+        const extra = grants.filter((g) => g.level !== "none" && place.path.includes(g.resource_id) && !sourcePath.includes(g.resource_id));
+        // Групові правила мають діяти і після зміни складу груп. Не фіксуємо список їхніх учасників у копії.
+        const groups = extra.filter((g) => g.principal_type === "group");
+        for (const group of groups) {
+            const previous = nearest.get("group:" + group.principal_id);
+            for (const rule of shared) {
+                // Повторний дозвіл команді, що вже має ближче правило на джерелі, нічого не відкриває.
+                if (rule.principal_type === "group" && previous && previous.level !== "none"
+                    && sourcePath.indexOf(previous.resource_id) < sourcePath.indexOf(rule.resource_id)) continue;
+                const everyone = rule.principal_type === "group" && rule.principal_id === "everyone";
+                own.push(everyone ? { ...group, level: "none" } : rule);
+            }
+        }
+        own.push(...await reopenedDenials(t, grants, sourcePath, place.path, extra));
+    }
+    const unique = new Map(own.map((g) => [g.principal_type + ":" + g.principal_id, g]));
+    denials.set(rootId, [...unique.values()]);
+
+    // A workspace admin needs no grant, and must not keep the admin level on the page after losing that role.
+    const copierLevel = a.type === "user" && a.isAdmin ? "edit" : place.level;
+    for (const [pageId, own] of denials) {
+        const kept = own.filter((grant) => grant.level === "none" && !isCopier(grant));
+        if (kept.length === 0) continue;
+        for (const grant of [...kept, { principal_type: a.type, principal_id: a.id, level: copierLevel }]) {
+            await t.query("INSERT INTO grants (id, resource_type, resource_id, principal_type, principal_id, level) VALUES ($1, 'page', $2, $3, $4, $5)", [newId(), pageIds.get(pageId), grant.principal_type, grant.principal_id, grant.level]);
+        }
+    }
+}
+
+async function reopenedDenials(t: Db, grants: AccessGrant[], source: readonly string[], destination: readonly string[], extra: AccessGrant[]): Promise<AccessGrant[]> {
+    // Для персонального дозволу порівнюємо права саме цього отримувача, включно з його групами.
+    const candidates = new Map<string, Principals>();
+    for (const { principal_type: type, principal_id: id } of extra) {
+        if (type !== "group") candidates.set(type + ":" + id, { direct: { type, id }, groups: new Set(type === "user" ? ["everyone"] : []) });
+    }
+    if (!candidates.size) return [];
+    const byResource = new Map<string, AccessGrant[]>();
+    for (const g of grants) {
+        const list = byResource.get(g.resource_id) ?? [];
+        list.push(g);
+        byResource.set(g.resource_id, list);
+    }
+    const memberships = await t.query<{ member_type: string; member_id: string; group_id: string }>(
+        "SELECT member_type, member_id, group_id FROM group_members WHERE member_id = ANY($1::text[])",
+        [[...candidates.values()].map((p) => p.direct.id)]);
+    for (const m of memberships) candidates.get(m.member_type + ":" + m.member_id)?.groups.add(m.group_id);
+    const result: AccessGrant[] = [];
+    for (const p of candidates.values()) {
+        if (explicitLevel(source, byResource, p) !== "none" || explicitLevel(destination, byResource, p) === "none") continue;
+        result.push({ resource_type: "page", resource_id: source[0], principal_type: p.direct.type, principal_id: p.direct.id, level: "none" });
+    }
+    return result;
+}
+
+/** The actor must be admin on every page of a branch that goes to the trash or comes back, not only on its root. */
+function isBranchAdmin(levels: ReadonlyMap<string, Level>, branch: readonly string[]): boolean {
+    return branch.every((id) => atLeast(levels.get(id) ?? "none", "admin"));
+}
+
+interface TrashRow {
+    id: string;
+    parent_id: string | null;
+    title: string;
+    icon: string;
+    deleted_at: DbDate;
+    /** deleted_at in full precision, which a Date does not keep: one deletion stamps all its pages with the same moment. */
+    batch: string;
+    actor_type: string | null;
+    actor_id: string | null;
+}
+
+interface Deletion {
+    root: TrashRow;
+    /** The root and every page that was deleted together with it. */
+    pageIds: string[];
+    parentDeleted: boolean;
+}
+
+/**
+ * Deletions of a space the actor may undo, latest first. A page deleted on its own before its parent is a deletion of its
+ * own. The audit row of a deletion is written in the same transaction, so it has the same time.
+ */
+async function deletionsOf(db: Db, a: Actor, spaceId: string): Promise<Deletion[]> {
+    const rows = await db.query<TrashRow>(
+        `SELECT p.id, p.parent_id, p.title, p.icon, p.deleted_at, p.deleted_at::text AS batch, l.actor_type, l.actor_id
+         FROM pages p LEFT JOIN audit_log l ON l.ts = p.deleted_at AND l.action = 'page.delete' AND l.resource_id = p.id
+         WHERE p.space_id = $1 AND p.deleted_at IS NOT NULL ORDER BY p.deleted_at DESC, p.title, p.id`,
+        [spaceId],
+    );
+    const { levels } = await spaceAccessWithTrash(db, a, spaceId);
+    const batchOf = new Map(rows.map((row) => [row.id, row.batch]));
+    const batches = new Map<string, TrashRow[]>();
+    for (const row of rows) {
+        const batch = batches.get(row.batch);
+        if (batch) batch.push(row);
+        else batches.set(row.batch, [row]);
+    }
+    return rows
+        .filter((row) => row.parent_id === null || batchOf.get(row.parent_id) !== row.batch)
+        .map((root) => ({
+            root,
+            pageIds: subtreeIds(batches.get(root.batch)!, root.id),
+            parentDeleted: root.parent_id !== null && batchOf.has(root.parent_id),
+        }))
+        .filter((deletion) => isBranchAdmin(levels, deletion.pageIds));
 }
 
 /**
@@ -1295,6 +1471,8 @@ async function commentDto(s: Scope, r: CommentRow): Promise<CommentDto> {
         resolved: r.resolved,
         createdAt: toIso(r.created_at),
         anchor: r.anchor_quote === null ? null : { blockId: r.anchor_block_id, quote: r.anchor_quote },
+        parentId: r.parent_id,
+        editedAt: r.edited_at && toIso(r.edited_at),
     };
 }
 
@@ -1406,8 +1584,9 @@ async function revisionRow(db: Db, pageId: string, version: number): Promise<Rev
     return row;
 }
 
-async function commentRow(db: Db, id: string): Promise<CommentRow> {
-    const row = plausibleId(id) ? await db.one<CommentRow>("SELECT * FROM comments WHERE id = $1", [id]) : undefined;
+/** `lock` holds the row until the transaction ends: "FOR KEY SHARE" against its deletion, "FOR UPDATE" against new replies too. */
+async function commentRow(db: Db, id: string, lock: "" | "FOR KEY SHARE" | "FOR UPDATE" = ""): Promise<CommentRow> {
+    const row = plausibleId(id) ? await db.one<CommentRow>(`SELECT * FROM comments WHERE id = $1 ${lock}`, [id]) : undefined;
     if (!row) throw notFound("Коментар не знайдено");
     return row;
 }
@@ -1492,6 +1671,9 @@ const fieldsOf = (row: PageRow): PageFields => ({
     reviewIntervalDays: row.review_interval_days,
     ownerId: row.owner_id,
 });
+
+/** A page as notifications see it, with the fields about to be written when they are given. */
+const pageOf = (row: PageRow, fields: PageFields = fieldsOf(row)): NoticePage => ({ id: row.id, spaceId: row.space_id, status: fields.status, title: fields.title, contentMd: fields.contentMd });
 
 async function insertRevision(
     t: Db,
@@ -1901,8 +2083,8 @@ export async function spaceExport(db: Db, a: Actor, spaceId: string, batchSize =
     })();
 }
 
-function pageServices(db: Db): Part<
-    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "movePage" | "deletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
+function pageServices(db: Db, notices: Notices): Part<
+    "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "copyPage" | "movePage" | "deletePage" | "listTrash" | "undeletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
 > {
     return {
         async getPage(a, id) {
@@ -1942,14 +2124,9 @@ function pageServices(db: Db): Part<
             const s = scope(db, a);
             const title = requireTitle(i.title, "Назва");
             const parentId = i.parentId ?? null;
-            let spaceId = i.spaceId;
-            if (parentId) {
-                const parent = await readPage(s, parentId, "edit");
-                if (i.spaceId !== parent.row.space_id) throw badRequest("Батьківська сторінка належить іншому простору");
-                spaceId = parent.row.space_id;
-            } else {
-                await spaceFor(s, spaceId, "edit");
-            }
+            const { spaceId } = i;
+            await placeForNewPage(s, spaceId, parentId);
+            if (i.templateId !== undefined) await visibleTemplate(s, i.templateId);
             const page: NewPage = {
                 id: newId(),
                 spaceId,
@@ -1967,10 +2144,21 @@ function pageServices(db: Db): Part<
             };
             await db.tx(async (t) => {
                 await lockSpaceTree(t, spaceId);
+                // Before the parent's row, as in copyPage.
+                if (i.templateId !== undefined) await lockBlobs(t);
                 // Re-checked under the lock: the parent may have been deleted since the read above.
                 if (parentId) await lockLiveParent(t, spaceId, parentId);
-                await insertPage(t, db, page);
-                await audit(t, a, "page.create", "page", page.id, { spaceId, parentId, title });
+                const template = i.templateId === undefined ? null : await templateRow(t, i.templateId);
+                if (template?.space_id && template.space_id !== spaceId) throw notFound(NO_TEMPLATE);
+                const text = i.contentMd === undefined && template ? template.content_md : page.contentMd;
+                const shown = template?.files.length ? fileIdsIn(text) : new Set<string>();
+                const files = (template?.files ?? []).filter((file) => shown.has(file.id));
+                const fileIds = new Map(files.map((file) => [file.id, newId()]));
+                const created = { ...page, contentMd: relinkCopy(text, new Map(template ? [[template.id, page.id]] : []), fileIds) };
+                await insertPage(t, db, created);
+                await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: page.id })), byOf(a));
+                await audit(t, a, "page.create", "page", page.id, { spaceId, parentId, title, ...(template ? { templateId: template.id } : {}) });
+                await notices.pageCreated(t, a, created);
             });
             return pageDtoById(db, a, page.id);
         },
@@ -2009,15 +2197,70 @@ function pageServices(db: Db): Part<
                 // Saving without changes must not create a new version.
                 if (JSON.stringify(next) !== JSON.stringify(fieldsOf(cur))) {
                     const version = await writeVersion(t, db, cur, next, byOf(a), i.message ?? "");
+                    await notices.pageChanged(t, a, pageOf(cur), pageOf(cur, next));
                     await audit(t, a, "page.update", "page", id, {
                         fromVersion: cur.version,
                         version,
                         changed: changedKeys(i).filter((k) => k !== "baseVersion" && k !== "message" && k !== "icon" && k !== "cover"),
+                        ...(next.status === cur.status ? {} : { status: next.status }),
                     });
                 }
                 await writeAppearance(t, a, cur, { icon, cover });
             });
             return pageDtoById(db, a, id);
+        },
+
+        async copyPage(a, id, i) {
+            requireTool(a, WRITE_TOOL.copyPage);
+            const s = scope(db, a);
+            const { row: source, view } = await readPage(s, id);
+            const title = i.title === undefined ? source.title : requireTitle(i.title, "Назва");
+            const { spaceId } = i;
+            const parentId = i.parentId ?? null;
+            const place = await placeForNewPage(s, spaceId, parentId);
+            const branch = i.withSubpages ? await readableBranch(s, source) : [id];
+            if (branch.length > MAX_COPY_PAGES) throw badRequest(`За раз можна скопіювати не більше ${MAX_COPY_PAGES} сторінок, а тут ${branch.length}`);
+            const copyId = newId();
+            await db.tx(async (t) => {
+                await lockSpaceTree(t, spaceId);
+                // Before the parent's row: an upload to the parent takes these two locks in the same order.
+                await lockBlobs(t);
+                if (parentId) await lockLiveParent(t, spaceId, parentId);
+                const rows = new Map((await t.query<PageRow>(`${PAGE_SQL} WHERE p.id = ANY($1::text[]) AND p.deleted_at IS NULL`, [branch])).map((row) => [row.id, row]));
+                if (!rows.has(id)) throw notFound("Сторінку не знайдено");
+                // Parents come first, so a page whose parent was deleted since the read above is left out with it.
+                const pageIds = new Map([[id, copyId]]);
+                for (const pageId of branch) {
+                    const parent = rows.get(pageId)?.parent_id;
+                    if (parent && pageIds.has(parent) && pageId !== id) pageIds.set(pageId, newId());
+                }
+                const files = await filesOf(t, [...pageIds.keys()]);
+                const fileIds = new Map(files.map((file) => [file.id, newId()]));
+                const copies: NewPage[] = [];
+                for (const [pageId, newPageId] of pageIds) {
+                    const row = rows.get(pageId)!;
+                    const page: NewPage = {
+                        ...fieldsOf(row),
+                        id: newPageId,
+                        spaceId,
+                        parentId: pageId === id ? parentId : pageIds.get(row.parent_id!)!,
+                        title: pageId === id ? title : row.title,
+                        contentMd: relinkCopy(row.content_md, pageIds, fileIds),
+                        ownerId: a.type === "user" ? a.id : null,
+                        icon: row.icon,
+                        cover: row.cover,
+                        by: byOf(a),
+                        message: "Скопійовано",
+                    };
+                    await insertPage(t, db, page);
+                    await audit(t, a, "page.create", "page", page.id, { spaceId, parentId: page.parentId, title: page.title, copiedFrom: pageId });
+                    copies.push(page);
+                }
+                await notices.pageCopied(t, a, copies[0], copies.map((page) => page.id));
+                await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: pageIds.get(file.pageId)! })), byOf(a));
+                await copyDenials(t, a, pageIds, accessPath(view, source), place);
+            });
+            return pageDtoById(db, a, copyId);
         },
 
         async movePage(a, id, i) {
@@ -2066,15 +2309,52 @@ function pageServices(db: Db): Part<
                     [row.space_id],
                 );
                 const subtree = subtreeIds(live, id);
-                if (subtree.some((n) => !atLeast(levels.get(n) ?? "none", "admin"))) {
-                    throw forbidden("Немає права адміністратора на всі сторінки гілки");
-                }
+                if (!isBranchAdmin(levels, subtree)) throw forbidden("Немає права адміністратора на всі сторінки гілки");
                 const removed = await t.query<{ id: string }>(
                     "UPDATE pages SET deleted_at = now() WHERE id = ANY($1::text[]) AND deleted_at IS NULL RETURNING id",
                     [subtree],
                 );
                 await audit(t, a, "page.delete", "page", id, { title: row.title, removed: removed.length });
             });
+        },
+
+        async listTrash(a, spaceId) {
+            const s = scope(db, a);
+            await spaceFor(s, spaceId);
+            const deletions = await deletionsOf(db, a, spaceId);
+            await s.names.prefetchRefs(deletions.map(({ root }) => ({ type: root.actor_type ?? "user", id: root.actor_id })));
+            const keepDays = settingsFor(db).get("data.trashRetentionDays");
+            return Promise.all(
+                deletions.map(async ({ root, pageIds, parentDeleted }) => ({
+                    id: root.id,
+                    title: root.title,
+                    icon: root.icon,
+                    pages: pageIds.length,
+                    deletedAt: toIso(root.deleted_at),
+                    deletedBy: root.actor_type ? await s.names.ref(root.actor_type, root.actor_id) : null,
+                    parentDeleted,
+                    purgeAt: keepDays > 0 ? toIso(new Date(toMs(root.deleted_at) + keepDays * DAY_MS)) : null,
+                })),
+            );
+        },
+
+        async undeletePage(a, id) {
+            requireTool(a, WRITE_TOOL.undeletePage);
+            const missing = "Сторінку не знайдено в кошику";
+            const page = plausibleId(id)
+                ? await db.one<{ space_id: string }>("SELECT space_id FROM pages WHERE id = $1 AND deleted_at IS NOT NULL", [id])
+                : undefined;
+            if (!page) throw notFound(missing);
+            await db.tx(async (t) => {
+                await lockSpaceTree(t, page.space_id);
+                const deletion = (await deletionsOf(t, a, page.space_id)).find(({ root }) => root.id === id);
+                if (!deletion) throw notFound(missing);
+                // At the root instead, the page could reach readers its parent kept out.
+                if (deletion.parentDeleted) throw conflict("Батьківська сторінка теж у кошику: спершу відновіть її");
+                await t.query("UPDATE pages SET deleted_at = NULL WHERE id = ANY($1::text[])", [deletion.pageIds]);
+                await audit(t, a, "page.undelete", "page", id, { title: deletion.root.title, restored: deletion.pageIds.length });
+            });
+            return pageDtoById(db, a, id);
         },
 
         async verifyPage(a, id, i) {
@@ -2110,10 +2390,175 @@ function pageServices(db: Db): Part<
 }
 
 // ---------------------------------------------------------------------------
+// Page templates
+// ---------------------------------------------------------------------------
+
+const NO_TEMPLATE = "Шаблон не знайдено";
+const MAX_TEMPLATE_NAME_CHARS = 200;
+const MAX_TEMPLATE_DESCRIPTION_CHARS = 500;
+const TEMPLATE_META = "id, space_id, name, description, updated_by_type, updated_by_id, updated_at";
+
+interface TemplateMeta {
+    id: string;
+    /** Null for a template of the whole wiki. */
+    space_id: string | null;
+    name: string;
+    description: string;
+    updated_by_type: string;
+    updated_by_id: string | null;
+    updated_at: DbDate;
+}
+
+interface TemplateRow extends TemplateMeta {
+    content_md: string;
+    files: StoredFile[];
+}
+
+async function templateRow(db: Db, id: string): Promise<TemplateRow> {
+    const row = plausibleId(id) ? await db.one<TemplateRow>(`SELECT ${TEMPLATE_META}, content_md, files FROM page_templates WHERE id = $1`, [id]) : undefined;
+    if (!row) throw notFound(NO_TEMPLATE);
+    return row;
+}
+
+/** Templates of a space belong to its admins, those of the whole wiki to workspace admins. */
+async function requireTemplateAdmin(s: Scope, spaceId: string | null): Promise<void> {
+    if (spaceId === null) assertWorkspaceAdmin(s.actor);
+    else await spaceFor(s, spaceId, "admin");
+}
+
+/** A template the actor can see (else 404) and manage (else 403). */
+async function manageableTemplate(s: Scope, id: string): Promise<TemplateRow> {
+    const row = await visibleTemplate(s, id);
+    await requireTemplateAdmin(s, row.space_id);
+    return row;
+}
+
+/**
+ * Whether the actor sees the templates of a space, or of the whole wiki when `spaceId` is null. A template holds the text of
+ * some page, so one page of a space does not show them, nor do any to a token limited to certain pages.
+ */
+async function seesTemplates(s: Scope, spaceId: string | null): Promise<boolean> {
+    if (spaceId === null) return s.actor.type === "user" || !s.actor.token?.pageIds;
+    return atLeast((await s.access.view(spaceId))?.level ?? "none", "read");
+}
+
+async function visibleTemplate(s: Scope, id: string): Promise<TemplateRow> {
+    const row = await templateRow(s.db, id);
+    if (!(await seesTemplates(s, row.space_id))) throw notFound(NO_TEMPLATE);
+    return row;
+}
+
+/**
+ * The text of a page the actor can read, with the files of the page that it shows. A file of another page stays there, under
+ * the access of that page. Links of the page to itself lead to the id of the template, which createPage replaces with that
+ * of the new page. Under lockBlobs.
+ */
+async function templateSource(t: Db, a: Actor, pageId: string, templateId: string): Promise<{ contentMd: string; files: StoredFile[] }> {
+    const { row } = await readPage(scope(t, a), pageId);
+    const shown = fileIdsIn(row.content_md);
+    const files = (await filesOf(t, [pageId])).filter((file) => shown.has(file.id)).map(({ pageId: _, ...file }) => file);
+    return { contentMd: relinkCopy(row.content_md, new Map([[pageId, templateId]]), new Map()), files };
+}
+
+function checkTemplateName(v: unknown): string {
+    const name = requireTitle(v, "Назва");
+    if (codePointLength(name) > MAX_TEMPLATE_NAME_CHARS) throw badRequest(`Назва шаблону: до ${MAX_TEMPLATE_NAME_CHARS} символів`);
+    return name;
+}
+
+function checkTemplateDescription(v: string): string {
+    const description = oneLineTitle(v);
+    if (codePointLength(description) > MAX_TEMPLATE_DESCRIPTION_CHARS) throw badRequest(`Опис шаблону: до ${MAX_TEMPLATE_DESCRIPTION_CHARS} символів`);
+    return description;
+}
+
+async function templateDto(s: Scope, row: TemplateMeta): Promise<TemplateDto> {
+    const canManage = row.space_id === null ? s.actor.type === "user" && s.actor.isAdmin : atLeast((await spaceFor(s, row.space_id)).level, "admin");
+    return {
+        id: row.id,
+        spaceId: row.space_id,
+        name: row.name,
+        description: row.description,
+        updatedAt: toIso(row.updated_at),
+        updatedBy: await s.names.ref(row.updated_by_type, row.updated_by_id),
+        canManage,
+    };
+}
+
+function templateServices(db: Db): Part<"listTemplates" | "getTemplate" | "createTemplate" | "updateTemplate" | "deleteTemplate"> {
+    return {
+        async listTemplates(a, spaceId) {
+            const s = scope(db, a);
+            await spaceFor(s, spaceId);
+            const rows = await db.query<TemplateMeta>(`SELECT ${TEMPLATE_META} FROM page_templates WHERE space_id = $1 OR space_id IS NULL ORDER BY space_id IS NULL, lower(name), id`, [spaceId]);
+            await s.names.prefetchRefs(rows.map((row) => ({ type: row.updated_by_type, id: row.updated_by_id })));
+            const out: TemplateDto[] = [];
+            for (const row of rows) if (await seesTemplates(s, row.space_id)) out.push(await templateDto(s, row));
+            return out;
+        },
+
+        async getTemplate(a, id) {
+            const s = scope(db, a);
+            const row = await visibleTemplate(s, id);
+            return { ...(await templateDto(s, row)), contentMd: row.content_md };
+        },
+
+        async createTemplate(a, i) {
+            const spaceId = i.spaceId ?? null;
+            await requireTemplateAdmin(scope(db, a), spaceId);
+            const id = newId();
+            const name = checkTemplateName(i.name);
+            const description = checkTemplateDescription(i.description ?? "");
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const { contentMd, files } = await templateSource(t, a, i.pageId, id);
+                await t.query(
+                    `INSERT INTO page_templates (id, space_id, name, description, content_md, files, created_by_type, created_by_id, updated_by_type, updated_by_id)
+                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $7, $8)`,
+                    [id, spaceId, name, description, contentMd, JSON.stringify(files), a.type, a.id],
+                );
+                await audit(t, a, "template.create", "template", id, { spaceId, name, pageId: i.pageId });
+            });
+            return templateDto(scope(db, a), await templateRow(db, id));
+        },
+
+        async updateTemplate(a, id, i) {
+            await manageableTemplate(scope(db, a), id);
+            const name = i.name === undefined ? undefined : checkTemplateName(i.name);
+            const description = i.description === undefined ? undefined : checkTemplateDescription(i.description);
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const cur = await templateRow(t, id);
+                const source = i.pageId === undefined ? { contentMd: cur.content_md, files: cur.files } : await templateSource(t, a, i.pageId, id);
+                await t.query(
+                    `UPDATE page_templates SET name = $2, description = $3, content_md = $4, files = $5::jsonb, updated_by_type = $6, updated_by_id = $7, updated_at = now()
+                     WHERE id = $1`,
+                    [id, name ?? cur.name, description ?? cur.description, source.contentMd, JSON.stringify(source.files), a.type, a.id],
+                );
+                if (i.pageId !== undefined) for (const file of cur.files) await collectBlobs(t, file.sha256);
+                await audit(t, a, "template.update", "template", id, { spaceId: cur.space_id, changed: changedKeys(i) });
+            });
+            return templateDto(scope(db, a), await templateRow(db, id));
+        },
+
+        async deleteTemplate(a, id) {
+            await manageableTemplate(scope(db, a), id);
+            await db.tx(async (t) => {
+                await lockBlobs(t);
+                const cur = await templateRow(t, id);
+                await t.query("DELETE FROM page_templates WHERE id = $1", [id]);
+                for (const file of cur.files) await collectBlobs(t, file.sha256);
+                await audit(t, a, "template.delete", "template", id, { spaceId: cur.space_id, name: cur.name });
+            });
+        },
+    };
+}
+
+// ---------------------------------------------------------------------------
 // Revisions
 // ---------------------------------------------------------------------------
 
-function revisionServices(db: Db): Part<"listRevisions" | "getRevision" | "diff" | "restoreRevision"> {
+function revisionServices(db: Db, notices: Notices): Part<"listRevisions" | "getRevision" | "diff" | "restoreRevision"> {
     return {
         async listRevisions(a, pageId, i = {}) {
             const s = scope(db, a);
@@ -2155,6 +2600,7 @@ function revisionServices(db: Db): Part<"listRevisions" | "getRevision" | "diff"
                 if (JSON.stringify(target) === JSON.stringify(fieldsOf(cur))) return;
                 const next = await writeVersion(t, db, cur, target, byOf(a), `Відновлено з версії ${version}`);
                 await audit(t, a, "page.restore", "page", pageId, { fromVersion: version, version: next });
+                await notices.pageChanged(t, a, pageOf(cur), pageOf(cur, target));
             });
             return pageDtoById(db, a, pageId);
         },
@@ -2510,7 +2956,7 @@ async function proposalMerge(db: Db, r: ProposalRow): Promise<MergeResult | null
     return mergeResultAsync(base, r.content_md, cur?.content_md ?? "");
 }
 
-function proposalServices(db: Db): Part<
+function proposalServices(db: Db, notices: Notices): Part<
     "createProposal" | "listProposals" | "countProposals" | "getProposal" | "acceptProposal" | "rejectProposal" | "withdrawProposal"
 > {
     return {
@@ -2618,7 +3064,7 @@ function proposalServices(db: Db): Part<
             // Self-approval: the author of a proposal cannot accept it; a second reviewer must.
             if (isAuthor(a, p)) throw forbidden("Автор не може прийняти власну пропозицію");
             const force = i.force === true;
-            const by: Author = { type: p.author_type === "agent" ? "agent" : "user", id: p.author_id ?? "" };
+            const by = authorOf(p);
             const message = `Прийнято пропозицію ${id} (рецензент: ${a.name})`;
             await db.tx(async (t) => {
                 // Lock the proposal first: a concurrent second accept stops here before touching any page.
@@ -2660,7 +3106,9 @@ function proposalServices(db: Db): Part<
                         }
                         if (authorChangedTitle) title = p.title;
                     }
-                    await writeVersion(t, db, page, { ...fieldsOf(page), title, contentMd }, by, message);
+                    const next = { ...fieldsOf(page), title, contentMd };
+                    await writeVersion(t, db, page, next, by, message);
+                    await notices.pageChanged(t, by, pageOf(page), pageOf(page, next), a);
                     resultPageId = page.id;
                 } else {
                     await lockSpaceTree(t, p.space_id);
@@ -2674,7 +3122,7 @@ function proposalServices(db: Db): Part<
                     // edit (permissions.ts, creator-owner), and a human who may only propose must not gain edit this way.
                     // The proposer stays recorded as creator (insertPage below).
                     const owner = a.type === "user" ? a.id : null;
-                    await insertPage(t, db, {
+                    const created: NewPage = {
                         id: resultPageId,
                         spaceId: p.space_id,
                         parentId: p.parent_id,
@@ -2688,10 +3136,13 @@ function proposalServices(db: Db): Part<
                         cover: "",
                         by,
                         message,
-                    });
+                    };
+                    await insertPage(t, db, created);
+                    await notices.pageCreated(t, by, created, a);
                 }
                 await closeProposal(t, id, "accepted", a.id, i.note ?? "", resultPageId);
                 await audit(t, a, "proposal.accept", "proposal", id, { resultPageId, kind: p.kind, forced: force });
+                await notices.proposalClosed(t, a, { id, pageId: resultPageId, author: by }, true);
             });
             return proposalDtoById(db, a, id);
         },
@@ -2702,6 +3153,7 @@ function proposalServices(db: Db): Part<
             await db.tx(async (t) => {
                 await closeProposal(t, p.id, "rejected", a.id, i.note ?? "", null);
                 await audit(t, a, "proposal.reject", "proposal", id, { kind: p.kind });
+                await notices.proposalClosed(t, a, { id, pageId: p.page_id, author: authorOf(p) }, false);
             });
             return proposalDtoById(db, a, id);
         },
@@ -2730,7 +3182,18 @@ function proposalServices(db: Db): Part<
 
 const COMMENT_PAGE = 100;
 
-function commentServices(db: Db): Part<"listComments" | "countComments" | "addComment" | "resolveComment"> {
+async function requireCommentsOn(db: Db): Promise<void> {
+    await settingsFor(db).ready;
+    if (!settingsFor(db).get("content.commentsEnabled")) throw forbidden("Коментарі вимкнено адміністратором");
+}
+
+function requireCommentText(body: unknown): string {
+    const text = requireText(body, "Коментар");
+    if (codePointLength(text) > COMMENT_MAX_CHARS) throw badRequest(COMMENT_TOO_LONG);
+    return text;
+}
+
+function commentServices(db: Db, notices: Notices): Part<"listComments" | "countComments" | "addComment" | "updateComment" | "deleteComment" | "resolveComment"> {
     return {
         async countComments(a, pageId) {
             const s = scope(db, a);
@@ -2742,13 +3205,15 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
         async listComments(a, pageId, i = {}) {
             const s = scope(db, a);
             await requireReadablePage(s, pageId);
-            // Oldest first; the cursor is the id of the last comment of the previous page (keyset on created_at, id).
-            const after = decodeCursor(i.cursor, 1)?.[0] ?? null;
+            // Oldest first; the cursor is the time and id of the last comment of the previous page (keyset on created_at, id). The
+            // time, in milliseconds, serves when that comment was deleted meanwhile: none after it is then left out.
+            const [at, after] = decodeCursor(i.cursor, 2) ?? [null, null];
+            if (at !== null && !(/^\d{4}-[\d-]{5}T[\d:.]+Z$/.test(at) && Date.parse(at))) throw badRequest("Невірний курсор");
             const rows = await db.query<CommentRow>(
                 `SELECT * FROM comments WHERE page_id = $1
-                   AND ($2::text IS NULL OR (created_at, id) > (SELECT c.created_at, c.id FROM comments c WHERE c.id = $2::text))
+                   AND ($2::text IS NULL OR (created_at, id) > (COALESCE((SELECT c.created_at FROM comments c WHERE c.id = $2::text), $4::timestamptz), $2::text))
                  ORDER BY created_at, id LIMIT $3`,
-                [pageId, after, pageSize(i.limit, COMMENT_PAGE)],
+                [pageId, after, pageSize(i.limit, COMMENT_PAGE), at],
             );
             await s.names.prefetchRefs(rows.map((r) => ({ type: r.author_type, id: r.author_id })));
             const out: CommentDto[] = [];
@@ -2756,25 +3221,63 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
             return out;
         },
 
-        async addComment(a, pageId, body, anchor = null) {
+        async addComment(a, pageId, body, anchor = null, parentId = null) {
             requireTool(a, WRITE_TOOL.addComment);
-            await settingsFor(db).ready;
-            if (!settingsFor(db).get("content.commentsEnabled")) throw forbidden("Коментарі вимкнено адміністратором");
+            await requireCommentsOn(db);
             const s = scope(db, a);
             await readPage(s, pageId, "comment");
-            const text = requireText(body, "Коментар");
-            if (codePointLength(text) > COMMENT_MAX_CHARS) throw badRequest(COMMENT_TOO_LONG);
+            const text = requireCommentText(body);
+            if (anchor && parentId !== null) throw badRequest("Відповідь не може мати власної цитати");
             const quoted = anchor ? requireAnchor(anchor) : null;
             const id = newId();
             await db.tx(async (t) => {
+                const target = parentId === null ? null : await commentRow(t, parentId);
+                if (target && target.page_id !== pageId) throw notFound("Коментар не знайдено");
+                // The start of the thread alone is locked, so a reply and a deletion of the thread wait in one order.
+                const thread = target && (await commentRow(t, target.parent_id ?? target.id, "FOR KEY SHARE"));
                 // One INSERT with or without the anchor, so an anchored comment costs no extra query.
                 await t.query(
-                    "INSERT INTO comments (id, page_id, body, author_type, author_id, anchor_block_id, anchor_quote) VALUES ($1, $2, $3, $4, $5, $6, $7)",
-                    [id, pageId, text, a.type, a.id, quoted?.blockId ?? null, quoted?.quote ?? null],
+                    "INSERT INTO comments (id, page_id, body, author_type, author_id, anchor_block_id, anchor_quote, parent_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+                    [id, pageId, text, a.type, a.id, quoted?.blockId ?? null, quoted?.quote ?? null, thread?.id ?? null],
                 );
+                // An answer to a resolved thread opens it again: among the resolved ones nobody would see it.
+                if (thread?.resolved) await t.query("UPDATE comments SET resolved = FALSE WHERE id = $1", [thread.id]);
                 await audit(t, a, "comment.add", "comment", id, { pageId });
+                await notices.commentAdded(t, a, { id, pageId, body: text, thread: thread?.id ?? null });
             });
             return commentDto(s, await commentRow(db, id));
+        },
+
+        async updateComment(a, commentId, body) {
+            requireTool(a, WRITE_TOOL.updateComment);
+            await requireCommentsOn(db);
+            const s = scope(db, a);
+            const row = await commentRow(db, commentId);
+            await readPage(s, row.page_id, "comment");
+            if (!isAuthor(a, row)) throw forbidden("Змінити коментар може лише його автор");
+            const text = requireCommentText(body);
+            if (text !== row.body) {
+                await db.tx(async (t) => {
+                    await t.query("UPDATE comments SET body = $2, edited_at = now() WHERE id = $1", [commentId, text]);
+                    await audit(t, a, "comment.update", "comment", commentId, { pageId: row.page_id });
+                    await notices.commentChanged(t, a, { id: commentId, pageId: row.page_id, before: row.body, after: text });
+                });
+            }
+            return commentDto(s, await commentRow(db, commentId));
+        },
+
+        async deleteComment(a, commentId) {
+            requireTool(a, WRITE_TOOL.deleteComment);
+            const { page_id: pageId, ...found } = await commentRow(db, commentId);
+            const { level } = await readPage(scope(db, a), pageId, isAuthor(a, found) ? "read" : "admin");
+            await db.tx(async (t) => {
+                await commentRow(t, commentId, "FOR UPDATE");
+                const replies = await t.query<CommentRow>("SELECT * FROM comments WHERE parent_id = $1", [commentId]);
+                if (!atLeast(level, "admin") && replies.some((reply) => !isAuthor(a, reply))) throw conflict("На коментар уже відповіли: видалити його може лише адміністратор");
+                await t.query("DELETE FROM comments WHERE id = $1", [commentId]);
+                await forgetComments(t, [commentId, ...replies.map((reply) => reply.id)], pageId);
+                await audit(t, a, "comment.delete", "comment", commentId, { pageId, replies: replies.length });
+            });
         },
 
         async resolveComment(a, commentId, resolved) {
@@ -2782,6 +3285,7 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
             const s = scope(db, a);
             const row = await commentRow(db, commentId);
             await readPage(s, row.page_id, isAuthor(a, row) ? "read" : "edit");
+            if (row.parent_id !== null) throw badRequest("Вирішують усе обговорення, а не окрему відповідь");
             await db.tx(async (t) => {
                 await t.query("UPDATE comments SET resolved = $2 WHERE id = $1", [commentId, resolved]);
                 await audit(t, a, "comment.resolve", "comment", commentId, { pageId: row.page_id, resolved });
@@ -2955,6 +3459,7 @@ function adminServices(db: Db): Part<
     | "listUsers"
     | "createUser"
     | "updateUser"
+    | "changePassword"
     | "listGroups"
     | "createGroup"
     | "setGroupMembers"
@@ -3034,6 +3539,18 @@ function adminServices(db: Db): Part<
             // After the commit, so no request can re-cache the old state in between.
             forgetUser(db, id);
             return userDto(await userRow(db, id));
+        },
+
+        async changePassword(a, i) {
+            if (a.type !== "user") throw forbidden("Потрібен обліковий запис людини");
+            const hash = await hashPassword(checkPassword(db, i.password));
+            await db.tx(async (t) => {
+                const changed = await t.one("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2 RETURNING id", [a.id, i.verifiedHash, hash]);
+                if (!changed) throw conflict("Пароль щойно змінили. Увійдіть ще раз");
+                await t.query("DELETE FROM sessions WHERE user_id = $1 AND token_hash IS DISTINCT FROM $2::text", [a.id, i.keepSession ? sha256(i.keepSession) : null]);
+                await audit(t, a, "user.update", "user", a.id, { changed: ["password"] });
+            });
+            forgetUser(db, a.id);
         },
 
         async listGroups(a) {
@@ -3273,8 +3790,20 @@ async function attachmentMeta(db: Db, id: string): Promise<AttachmentRow> {
     return row;
 }
 
-function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments" | "getAttachment" | "deleteAttachment"> {
+function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments" | "getAttachment" | "openAttachment" | "deleteAttachment"> {
+    const openAttachment: Services["openAttachment"] = async (a, id) => {
+        const s = scope(db, a);
+        const meta = await attachmentMeta(db, id);
+        // An unreadable page answers exactly like a missing attachment, so the reply never shows that the page exists.
+        await readPage(s, meta.page_id).catch(() => {
+            throw notFound("Вкладення не знайдено");
+        });
+        return { ...(await attachmentDto(s, meta)), content: await storedFile(db, meta.sha256) };
+    };
+
     return {
+        openAttachment,
+
         async uploadAttachment(a, pageId, i) {
             requireTool(a, WRITE_TOOL.uploadAttachment);
             await settingsFor(db).ready;
@@ -3320,20 +3849,8 @@ function attachmentServices(db: Db): Part<"uploadAttachment" | "listAttachments"
         },
 
         async getAttachment(a, id) {
-            const s = scope(db, a);
-            const meta = await attachmentMeta(db, id);
-            // An unreadable page answers exactly like a missing attachment, so the reply never shows that the page exists.
-            await readPage(s, meta.page_id).catch(() => {
-                throw notFound("Вкладення не знайдено");
-            });
-            // Live rows only: a file deleted since the metadata read is missing, not an empty download.
-            const bytes = await db.one<{ data: Uint8Array }>("SELECT b.data FROM attachments a JOIN attachment_blobs b USING(sha256) WHERE id = $1 AND deleted_at IS NULL", [id]);
-            if (!bytes) throw notFound("Вкладення не знайдено");
-            // A view over the bytes the driver returned, not a copy: each download holds one copy of the file in memory.
-            const raw = bytes.data;
-            const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
-            const dto: AttachmentFileDto = { ...(await attachmentDto(s, meta)), data };
-            return dto;
+            const { content, ...file } = await openAttachment(a, id);
+            return { ...file, data: "data" in content ? content.data : await readFile(content.path) };
         },
 
         async deleteAttachment(a, id) {
@@ -3478,15 +3995,17 @@ function webhookServices(db: Db): Part<"listWebhooks" | "createWebhook" | "updat
 // Factory
 // ---------------------------------------------------------------------------
 
-export function createServices(db: Db): Services {
+/** `notices` tells people what happens in the wiki; an import passes NO_NOTICES. */
+export function createServices(db: Db, notices: Notices = wikiNotices): Services {
     // Search indexing runs in the background for this database (search/indexer.ts); the sweep catches up after a restart.
     startSearchIndexer(db);
     return {
         ...spaceServices(db),
-        ...pageServices(db),
-        ...revisionServices(db),
-        ...proposalServices(db),
-        ...commentServices(db),
+        ...pageServices(db, notices),
+        ...templateServices(db),
+        ...revisionServices(db, notices),
+        ...proposalServices(db, notices),
+        ...commentServices(db, notices),
         ...attachmentServices(db),
         ...searchServices(db),
         ...grantServices(db),

@@ -6,10 +6,12 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ImportSources } from "../src/import/sources.js";
 import { hashPassword } from "../src/auth.js";
+import { pixelSize } from "../src/attachments.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
 import { ConfluenceClient } from "../src/import/confluence/client.js";
 import { type ConfluenceImportOptions, importConfluence, type PagePreview, type PageReport } from "../src/import/confluence/run.js";
+import { NO_NOTICES } from "../src/notifications.js";
 import { createServices } from "../src/services.js";
 import { settingsFor } from "../src/settings/store.js";
 import { verifyPassword } from "../src/auth.js";
@@ -20,7 +22,8 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directoryExport } from "./helpers/confluence-directory.js";
-import type { Actor } from "../src/types.js";
+import { pngOf } from "./helpers/image-fixtures.js";
+import { type Actor, notFound } from "../src/types.js";
 import { FakeConfluence } from "./helpers/confluence-fake.js";
 
 let db: Db;
@@ -32,7 +35,7 @@ let baseUrl: string;
 
 beforeAll(async () => {
     db = await openDb({ pgliteDir: "memory" });
-    svc = createServices(db);
+    svc = createServices(db, NO_NOTICES);
     const id = newId();
     await db.query("INSERT INTO users (id, email, name, password_hash, is_admin) VALUES ($1, $2, $3, $4, TRUE)", [id, "importer@test.local", "Імпорт", await hashPassword("import-pass-123")]);
     admin = { type: "user", id, name: "Імпорт", email: "importer@test.local", isAdmin: true };
@@ -53,7 +56,6 @@ async function runImport(options: Partial<ConfluenceImportOptions> = {}) {
     const summary = await importConfluence({
         client,
         db,
-        services: svc,
         actor: admin,
         select: { spaces: ["DOC"] },
         onPage: (report) => void reports.push(report),
@@ -526,7 +528,7 @@ describe("Confluence import authors, comments and favourites", () => {
     beforeAll(async () => {
         for (const name of ["writer", "editor"]) ids[name] = (await svc.createUser(admin, { email: `${name}@au.test`, name, password: "user-pass-12345" })).id;
         fake.spaces.push({ key: "AU", name: "Автори" });
-        fake.pages.push({ id: "au1", space: "AU", title: "Авторська", storage: "<p>Текст</p>", author: "writer", created: "2025-03-01T10:00:00.000Z", editor: "editor", when: "2025-04-02T11:00:00.000Z", version: 3 });
+        fake.pages.push({ id: "au1", space: "AU", title: "Авторська", storage: '<p>Текст для <ac:link><ri:user ri:userkey="key-writer" /></ac:link></p>', author: "writer", created: "2025-03-01T10:00:00.000Z", editor: "editor", when: "2025-04-02T11:00:00.000Z", version: 3 });
         fake.comments.push(
             { id: "cm1", pageId: "au1", author: "writer", created: "2025-05-01T09:00:00.000Z", body: "<p>Перший</p>" },
             { id: "cm2", pageId: "au1", author: "editor", created: "2025-05-02T09:00:00.000Z", body: "<p>Про виділене</p>", quote: "важливий текст", resolved: true },
@@ -538,6 +540,7 @@ describe("Confluence import authors, comments and favourites", () => {
     it("puts the Confluence creator, last editor and their dates on the page and its revisions", async () => {
         const { byTitle } = await runImport({ select: { spaces: ["AU"] }, directory: directory() });
         const id = byTitle("Авторська").targetId!;
+        expect((await svc.getPage(admin, id)).contentMd).toContain(`Текст для [@writer](/u/${ids.writer})`);
         expect(await pageRow(id)).toMatchObject({ created_by_id: ids.writer, created_at: new Date("2025-03-01T10:00:00.000Z"), updated_by_id: ids.editor, updated_at: new Date("2025-04-02T11:00:00.000Z") });
         expect(await revisions(id)).toEqual([
             [1, ids.writer, "2025-03-01T10:00:00.000Z"],
@@ -552,8 +555,64 @@ describe("Confluence import authors, comments and favourites", () => {
         expect(comments.map((c) => [c.author.id, c.createdAt, c.body, c.anchor?.quote ?? null, c.resolved])).toEqual([
             [ids.writer, "2025-05-01T09:00:00.000Z", "Перший", null, false],
             [ids.editor, "2025-05-02T09:00:00.000Z", "Про виділене", "важливий текст", true],
-            [admin.id, "2025-05-03T09:00:00.000Z", "*Автор у Confluence: ghost*\n\nВідповідь", "важливий текст", false],
+            [admin.id, "2025-05-03T09:00:00.000Z", "*Автор у Confluence: ghost*\n\nВідповідь", null, false],
         ]);
+        expect(comments.map((c) => c.parentId)).toEqual([null, null, comments[1].id]);
+    });
+
+    it("puts replies imported before the wiki had threads into them, with what was answered to them here", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        const [, question, answer] = await svc.listComments(admin, page);
+        await db.query("UPDATE comments SET parent_id = NULL, anchor_quote = 'важливий текст' WHERE id = $1", [answer.id]);
+        const here = await svc.addComment(admin, page, "Відповідь у вікі", null, answer.id);
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const comments = await svc.listComments(admin, page);
+        expect(comments.map((c) => [c.id, c.parentId, c.anchor?.quote ?? null]).slice(1)).toEqual([[question.id, null, "важливий текст"], [answer.id, question.id, null], [here.id, question.id, null]]);
+        await svc.deleteComment(admin, here.id);
+    });
+
+    it("leaves a comment deleted in the wiki deleted", async () => {
+        fake.comments.push({ id: "cm9", pageId: "au1", author: "writer", created: "2025-05-04T10:00:00.000Z", body: "<p>Зайвий</p>" });
+        const { byTitle } = await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const page = byTitle("Авторська").targetId!;
+        const extra = (await svc.listComments(admin, page)).find((c) => c.body === "Зайвий")!;
+        await svc.deleteComment(admin, extra.id);
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        expect((await svc.listComments(admin, page)).map((c) => c.body)).not.toContain("Зайвий");
+    });
+
+    it("brings back the comments of a purged page made anew, also when that run stopped before them", async () => {
+        fake.pages.push({ id: "au9", space: "AU", title: "Очищена", storage: "<p>Текст</p>" });
+        fake.comments.push({ id: "cm90", pageId: "au9", author: "writer", created: "2025-05-05T09:00:00.000Z", body: "<p>Давній</p>" });
+        const run = async (recreateDeleted = false) => (await runImport({ select: { spaces: ["AU"] }, directory: directory(), recreateDeleted })).byTitle("Очищена");
+        const first = (await run()).targetId!;
+        await db.query("DELETE FROM pages WHERE id = $1", [first]);
+        fake.fail("/rest/api/content/au9/child/comment", { status: 400 });
+        await run(true);
+        const again = await run();
+        expect(again.targetId).not.toBe(first);
+        expect((await svc.listComments(admin, again.targetId!)).map((c) => c.body)).toEqual(["Давній"]);
+    });
+
+    it("adds an imported reply to a resolved thread without opening it", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        fake.comments.push({ id: "cm31", pageId: "au1", author: "writer", created: "2025-05-03T10:00:00.000Z", body: "<p>Пізня відповідь</p>", parentId: "cm2" });
+        await runImport({ select: { spaces: ["AU"] }, directory: directory() });
+        const comments = await svc.listComments(admin, page);
+        const late = comments.find((c) => c.body === "Пізня відповідь")!;
+        expect(comments.find((c) => c.id === late.parentId)).toMatchObject({ body: "Про виділене", resolved: true });
+        await svc.deleteComment(admin, late.id);
+    });
+
+    it("mentions a person whose account the same run creates", async () => {
+        fake.spaces.push({ key: "NEWP", name: "Нові люди" });
+        fake.users.push({ username: "newcomer@au.test", displayName: "Нова Людина" });
+        fake.pages.push({ id: "np1", space: "NEWP", title: "Згадка", storage: '<p>Див. <ac:link><ri:user ri:userkey="key-newcomer@au.test" /></ac:link></p>', author: "newcomer@au.test" });
+        const { byTitle } = await runImport({ select: { spaces: ["NEWP"] }, users: "create" });
+        const user = (await svc.listUsers(admin)).find((u) => u.email === "newcomer@au.test")!;
+        expect((await svc.getPage(admin, byTitle("Згадка").targetId!)).contentMd).toContain(`](/u/${user.id})`);
     });
 
     it("adds only new comments on a repeat run, and keeps the editor of a page edited in the wiki", async () => {
@@ -580,6 +639,27 @@ describe("Confluence import authors, comments and favourites", () => {
             expect([run, summary.favourites]).toEqual([run, 1]);
         }
         expect(await db.query("SELECT user_id FROM favorites WHERE page_id = $1", [page])).toEqual([{ user_id: ids.writer }]);
+    });
+
+    it("carries over who watches the imported pages and spaces, and tells nobody about what it writes", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        const retired = await svc.createUser(admin, { email: "retired@au.test", name: "retired", password: "user-pass-12345" });
+        await svc.updateUser(admin, retired.id, { disabled: true });
+        const people = ["writer", "editor", "retired"].map((name): [string, string] => [name, `${name}@au.test`]);
+        const watches = [{ username: "writer", pageId: "au1" }, { username: "writer", pageId: "au1" }, { username: "editor", space: "AU" }, { username: "retired", pageId: "au1" }, { username: "editor", pageId: "missing" }, { username: "editor", space: "ELSE" }];
+        const rows = () => db.query("SELECT user_id, page_id, space_id, active FROM watches ORDER BY space_id NULLS FIRST");
+        const run = async () => (await runImport({ select: { spaces: ["AU"] }, directory: ConfluenceDirectory.parse(directoryExport(people, [], [], [], [], watches)) })).summary.watches;
+        expect(await run()).toBe(2);
+        expect(await rows()).toEqual([
+            { user_id: ids.writer, page_id: page, space_id: null, active: true },
+            { user_id: ids.editor, page_id: null, space_id: id, active: true },
+        ]);
+        // Someone who stopped following here does not start again with the next run.
+        await db.query("UPDATE watches SET active = FALSE WHERE user_id = $1", [ids.writer]);
+        expect(await run()).toBe(0);
+        expect((await rows())[0]).toMatchObject({ active: false });
+        expect(await db.query("SELECT id FROM notifications")).toEqual([]);
     });
 
     it("keeps the author of the revision the import wrote when a later Confluence version became a proposal", async () => {
@@ -778,6 +858,18 @@ describe("Confluence import files", () => {
         }
     });
 
+    it("tries a file again in the next run when the disk was full", async () => {
+        const file = { id: "fa4", pageId: "fl1", title: "later.png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 4, 4]), mediaType: "image/png" };
+        fake.attachments.push(file);
+        process.env.WIKI_STORAGE_RESERVE_BYTES = String(Number.MAX_SAFE_INTEGER);
+        try {
+            expect((await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли").attachments.refused.map((refused) => refused.fileName)).toContain("later.png");
+        } finally {
+            delete process.env.WIKI_STORAGE_RESERVE_BYTES;
+        }
+        expect((await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли")).toMatchObject({ action: "updated", attachments: { imported: 1 } });
+    });
+
     it("writes the page again after a run that took a new file version in and failed before the page text", async () => {
         const page = (await runImport({ select: { spaces: ["FILES"] } })).byTitle("Файли").targetId!;
         Object.assign(fake.attachments.find((file) => file.id === "fa1")!, { version: 2, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 2, 2]) });
@@ -848,5 +940,80 @@ describe("Confluence import files", () => {
         } finally {
             save.mockRestore();
         }
+    });
+});
+
+describe("Confluence import: image sizes", () => {
+    const image = (name: string, attrs: string, holder = ""): string => `<ac:image ${attrs}><ri:attachment ri:filename="${name}">${holder}</ri:attachment></ac:image>`;
+    const textOf = async (title: string): Promise<string> => {
+        const space = await svc.getSpace(admin, "IMG");
+        return (await svc.getPage(admin, (await svc.getTree(admin, space.id)).find((node) => node.title === title)!.id)).contentMd;
+    };
+
+    beforeAll(() => {
+        fake.spaces.push({ key: "IMG", name: "Картинки" });
+        fake.pages.push(
+            { id: "img1", space: "IMG", title: "Схеми", storage: `<p>${image("wide.png", 'ac:height="250"')}${image("wide.png", 'ac:width="120"')}${image("notes.png", "")}</p>` },
+            { id: "img2", space: "IMG", title: "Чужа схема", storage: `<p>${image("wide.png", 'ac:height="100"', '<ri:page ri:content-title="Схеми"/>')}</p>` },
+        );
+        fake.attachments.push(
+            { id: "img-a1", pageId: "img1", title: "wide.png", data: pngOf(1600, 800), mediaType: "image/png" },
+            { id: "img-a2", pageId: "img1", title: "notes.png", data: pngOf(10, 10), mediaType: "image/png" },
+        );
+        fake.comments.push({ id: "img-c1", pageId: "img1", author: "olena", created: "2025-05-01T09:00:00.000Z", body: `<p>Див. ${image("wide.png", 'ac:width="50"')}</p>` });
+    });
+
+    it("keeps widths and works them out of heights by the size of the file, also one attached to another page", async () => {
+        const { byTitle } = await runImport({ select: { spaces: ["IMG"] } });
+
+        expect(byTitle("Схеми").action).toBe("created");
+        const text = await textOf("Схеми");
+        const href = /src="([^"]+)"/.exec(text)![1];
+        expect(text.split("\n\n").slice(0, 2)).toEqual([`<img alt="wide.png" src="${href}" width="500">`, `<img alt="wide.png" src="${href}" width="120">`]);
+        expect(text).toMatch(/!\[notes\.png\]\(\/api\/attachments\/[^)]+\)$/);
+        expect(await textOf("Чужа схема")).toBe(`<img alt="wide.png" src="${href}" width="200">`);
+    });
+
+    it("gives the sizes to pages imported without them, and then changes nothing more", async () => {
+        const sized = await textOf("Схеми");
+        await db.query("UPDATE pages SET content_md = 'Без розмірів' WHERE title = 'Схеми'");
+
+        const again = await runImport({ select: { spaces: ["IMG"] }, reconvert: true });
+
+        expect(again.byTitle("Схеми").action).toBe("updated");
+        expect(await textOf("Схеми")).toBe(sized);
+        expect((await runImport({ select: { spaces: ["IMG"] }, reconvert: true })).byTitle("Схеми").action).toBe("skipped");
+    });
+
+    it("keeps the old version of a file while a page in the trash shows it", async () => {
+        const space = await svc.getSpace(admin, "IMG");
+        const trashed = (await svc.getTree(admin, space.id)).find((node) => node.title === "Чужа схема")!.id;
+        const href = /\/api\/attachments\/([^"]+)/.exec(await textOf("Чужа схема"))![1];
+        await svc.deletePage(admin, trashed);
+        const file = fake.attachments.find((attachment) => attachment.id === "img-a1")!;
+        Object.assign(file, { version: 2, data: pngOf(1000, 500) });
+
+        expect((await runImport({ select: { spaces: ["IMG"] } })).byTitle("Схеми").action).toBe("updated");
+
+        expect(await textOf("Схеми")).not.toContain(href);
+        await svc.undeletePage(admin, trashed);
+        expect(pixelSize((await svc.getAttachment(admin, href)).data)).toEqual({ width: 1600, height: 800 });
+    });
+
+    it("leaves the image unsized when its file is removed from the wiki during the run", async () => {
+        await db.query("UPDATE pages SET content_md = 'Без розмірів' WHERE title = 'Чужа схема'");
+        const services: Services = { ...svc, getAttachment: () => Promise.reject(notFound()) };
+
+        const { byTitle } = await runImport({ select: { spaces: ["IMG"] }, reconvert: true, services });
+
+        expect(byTitle("Чужа схема").action).toBe("updated");
+        expect(await textOf("Чужа схема")).toMatch(/^!\[wide\.png\]\(\/api\/attachments\/[^)]+\)$/);
+    });
+
+    it("writes the image of a comment without a tag, which comments would show as text", async () => {
+        const bodies = await db.query<{ body: string }>("SELECT c.body FROM comments c JOIN pages p ON p.id = c.page_id WHERE p.title = 'Схеми'");
+        expect(bodies).toHaveLength(1);
+        expect(bodies[0].body).toContain("![wide.png](/api/attachments/");
+        expect(bodies[0].body).not.toContain("<img");
     });
 });

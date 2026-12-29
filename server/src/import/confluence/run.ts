@@ -3,15 +3,16 @@
  * tree: permissions planned (with --permissions), structure with each page's grants, files, text. Every write goes through the services layer as a workspace admin, so validation, permission checks, the upload
  * rules, antivirus and audit apply as for any other change.
  */
-import { maxUploadBytes } from "../../attachments.js";
-import type { CommentAnchor, Services, SpaceDto } from "../../contract.js";
+import { maxUploadBytes, pixelSize } from "../../attachments.js";
+import type { Services, SpaceDto, WatchTarget } from "../../contract.js";
 import type { Db } from "../../db.js";
 import { addFavorite } from "../../discovery.js";
+import { importWatches, NO_NOTICES } from "../../notifications.js";
 import { type ImportedAcknowledgement, importAcknowledgements, type ImportedMark } from "../../page-acknowledgements.js";
-import { ANCHOR_QUOTE_MAX, cleanAnchorQuote, MAX_PINNED, MAX_TAG_CHARS } from "../../services.js";
+import { ANCHOR_QUOTE_MAX, cleanAnchorQuote, createServices, MAX_PINNED, MAX_TAG_CHARS } from "../../services.js";
 import { settingsFor } from "../../settings/store.js";
 import { type Actor, AppError, COMMENT_MAX_CHARS, codePointLength, type Level, maxLevel, SPACE_DESCRIPTION_MAX_CHARS, SPACE_NAME_MAX_CHARS } from "../../types.js";
-import { attributeComment, attributePage } from "../attribution.js";
+import { attributeComment, attributePage, joinThread, resolveThread } from "../attribution.js";
 import { ImportSources, type SourceKind, type SourceRecord } from "../sources.js";
 import { type CfAttachment, type CfComment, type CfPage, type CfPageRestrictions, type CfPageSummary, type CfSpacePermissionSet, type CfUser, type ConfluenceSource, ConfluenceError, collect, groupBy } from "./client.js";
 import { IMPORT_LABELS, type ImportLabels, importLocale } from "./labels.js";
@@ -20,7 +21,7 @@ import { type Context, groupPrincipal, type PageContexts, type PageRestrictions,
 import type { ConfluenceDirectory } from "./directory.js";
 import { isAllUsersGroup, Principals, type UserPolicy } from "./principals.js";
 import { signedAt } from "./signatures.js";
-import { type ImportWarning, type PageRef, type StorageContext, storageToMarkdown, type UserRef } from "./storage.js";
+import { type AttachmentRef, imagesSizedByHeight, type ImportWarning, type PageRef, type PixelSize, type StorageContext, storageToMarkdown, type UserRef } from "./storage.js";
 
 /** Pages to import: whole spaces, listed page ids and the result of a CQL query, each with its ancestors. */
 export interface ImportSelection {
@@ -32,7 +33,8 @@ export interface ImportSelection {
 export interface ConfluenceImportOptions {
     client: ConfluenceSource;
     db: Db;
-    services: Services;
+    /** Made here unless given; what an import writes is not news, so its services tell nobody. */
+    services?: Services;
     actor: Actor;
     select: ImportSelection;
     targets?: Readonly<Record<string, string>>;
@@ -107,6 +109,8 @@ export interface ImportSummary {
     comments: number;
     /** With a directory: Confluence favourites of the imported pages that are in the wiki. */
     favourites?: number;
+    /** With a directory: Confluence watches of the imported pages and spaces, added as people's own. */
+    watches?: number;
     /** With a directory: signatures of the imported pages' signature blocks, added as acknowledgements. */
     acknowledgements?: number;
 }
@@ -177,7 +181,13 @@ const NEEDS_CONTENT: ReadonlySet<Mode> = new Set(["create", "update", "conflict"
 const DRY_RUN_ID = "dry-run:";
 /** Target of a file the wiki refused: tried again only when the file changes or its page is written anyway. */
 const REFUSED = "";
-const attachmentHref = (id: string): string => `/api/attachments/${id}`;
+const ATTACHMENTS = "/api/attachments/";
+const attachmentHref = (id: string): string => `${ATTACHMENTS}${id}`;
+/** For a read whose target may be absent: undefined for "not found", any other error as it is. */
+const undefinedIfMissing = (error: unknown): undefined => {
+    if (error instanceof AppError && error.status === 404) return undefined;
+    throw error;
+};
 /** Reason reported for a file Confluence lists but cannot serve. */
 const FILE_MISSING = "Файлу немає в Confluence";
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -197,7 +207,8 @@ class ConfluenceImport {
     private readonly dryRun: boolean;
     private readonly prefetch: number;
     private labels!: ImportLabels;
-    private readonly commentPages = new Map<string, string>();
+    /** The comments imported before that are still in the wiki. */
+    private readonly commentsHere = new Map<string, { page_id: string; resolved: boolean }>();
     private records = new Map<SourceKind, Map<string, SourceRecord>>();
     /** Selected pages by Confluence id, in tree order: parents before children, siblings in Confluence order. */
     private readonly items = new Map<string, Item>();
@@ -205,8 +216,10 @@ class ConfluenceImport {
     private readonly spaces = new Map<string, { id: string; homepageId?: string }>();
     /** Files of each page by Confluence page id: file name → address. */
     private readonly files = new Map<string, Map<string, string>>();
+    /** Pixel sizes of attached images by address; undefined for a file that does not tell its size. */
+    private readonly imageSizes = new Map<string, PixelSize | undefined>();
     /** Display names by user reference; undefined for users Confluence does not know. */
-    private readonly users = new Map<string, string | undefined>();
+    private readonly users = new Map<string, CfUser | undefined>();
     /** With --permissions: what pass 0 worked out, used as each page is created or kept. */
     private access?: Access;
     /** Confluence people and groups in the wiki, with --permissions or a directory. */
@@ -221,7 +234,7 @@ class ConfluenceImport {
 
     constructor(private readonly options: ConfluenceImportOptions) {
         this.client = options.client;
-        this.services = options.services;
+        this.services = options.services ?? createServices(options.db, NO_NOTICES);
         this.actor = options.actor;
         this.sources = new ImportSources(options.db, confluenceSource(this.client.url("/").href));
         this.dryRun = options.dryRun ?? false;
@@ -232,11 +245,11 @@ class ConfluenceImport {
         this.labels = this.options.labels ?? (await this.workspaceLabels());
         for (const kind of ["space", "page", "attachment", "comment"] as const) this.records.set(kind, await this.sources.all(kind));
         if (!this.dryRun && this.records.get("comment")!.size) {
-            const rows = await this.options.db.query<{ id: string; page_id: string }>(
-                "SELECT id, page_id FROM comments WHERE id = ANY($1::text[])",
+            const rows = await this.options.db.query<{ id: string; page_id: string; resolved: boolean }>(
+                "SELECT id, page_id, resolved FROM comments WHERE id = ANY($1::text[])",
                 [[...this.records.get("comment")!.values()].map((record) => record.targetId)],
             );
-            for (const row of rows) this.commentPages.set(row.id, row.page_id);
+            for (const row of rows) this.commentsHere.set(row.id, row);
         }
         await this.select();
         await this.prepareSpaces();
@@ -248,9 +261,10 @@ class ConfluenceImport {
         await this.uploadFiles();
         await this.writeContent();
         await this.writeFavourites();
+        await this.writeWatches();
         await this.writeAcknowledgements();
         await this.reportRemoved(targets);
-        const unknown = [...this.users].filter(([, name]) => name === undefined).map(([key]) => key);
+        const unknown = [...this.users].filter(([, user]) => user === undefined).map(([key]) => key);
         this.summary.unknownUsers = [...new Set([...unknown, ...(this.people?.unknown ?? [])])];
         return this.summary;
     }
@@ -334,10 +348,7 @@ class ConfluenceImport {
     }
 
     private existingSpace(idOrKey: string): Promise<Pick<SpaceDto, "id"> | undefined> {
-        return this.services.getSpace(this.actor, idOrKey).catch((error: unknown) => {
-            if (error instanceof AppError && error.status === 404) return undefined;
-            throw error;
-        });
+        return this.services.getSpace(this.actor, idOrKey).catch(undefinedIfMissing);
     }
 
     private async createSpace(key: string, name: string, description: string): Promise<Pick<SpaceDto, "id">> {
@@ -612,8 +623,8 @@ class ConfluenceImport {
                 // A refused file stays reachable: the page links to the original.
                 item.report.attachments.refused.push({ fileName: file.title, reason: missing ? FILE_MISSING : errorText(error) });
                 files.set(file.title, this.client.webUrl(file._links?.download));
-                // A refusal by the wiki (type, size, antivirus) or a file Confluence lost is remembered; a network failure is tried again next run.
-                if (error instanceof AppError || missing) await this.sources.save({ kind: "attachment", sourceId: file.id, targetId: REFUSED, sourceVersion: file.version?.number ?? null, targetVersion: null, sourceUrl: this.client.webUrl(file._links?.download) });
+                // A refusal by the wiki (type, size, antivirus) or a file Confluence lost is remembered; a network failure or a full disk is tried again next run.
+                if ((error instanceof AppError && error.status < 500) || missing) await this.sources.save({ kind: "attachment", sourceId: file.id, targetId: REFUSED, sourceVersion: file.version?.number ?? null, targetVersion: null, sourceUrl: this.client.webUrl(file._links?.download) });
                 continue;
             }
             // A database failure is not a file refusal. Roll back the unfinished page instead of publishing a fallback link.
@@ -641,14 +652,14 @@ class ConfluenceImport {
 
     private async fileInUse(id: string): Promise<boolean> {
         const linked = await this.options.db.one(
-            `SELECT 1 FROM pages WHERE deleted_at IS NULL AND position($1 IN content_md) > 0
+            `SELECT 1 FROM pages WHERE position($1 IN content_md) > 0
              UNION ALL SELECT 1 FROM proposals WHERE status = 'open' AND position($1 IN content_md) > 0 LIMIT 1`,
             [attachmentHref(id)],
         );
         return Boolean(linked);
     }
 
-    /** Old versions of replaced files, once no live page links to them: a page that was not rewritten may still do. */
+    /** Old versions of replaced files, once no page links to them: one that was not rewritten, or is in the trash, may still do. */
     private async dropReplaced(item: Item): Promise<void> {
         for (const id of item.replaced) {
             try {
@@ -718,8 +729,11 @@ class ConfluenceImport {
     }
 
     private async writePage(item: Item, page: CfPage): Promise<void> {
+        const storage = page.body?.storage?.value ?? "";
+        const context = this.context(item);
         await this.resolveUsers(page);
-        const converted = storageToMarkdown(page.body?.storage?.value ?? "", this.context(item));
+        await this.measureImages(imagesSizedByHeight(storage).map(context.attachmentHref));
+        const converted = storageToMarkdown(storage, context);
         item.report.warnings.push(...converted.warnings);
         const contentMd = this.options.sourceNote ? `${this.sourceNote(item.url)}\n\n${converted.markdown}` : converted.markdown;
         const tags = this.tags(page, item);
@@ -776,29 +790,43 @@ class ConfluenceImport {
     }
 
     /**
-     * The page's Confluence comments not imported before, oldest first, by their authors and at their times. The wiki has
-     * no threads: a reply follows the comments before it, on the same text as the comment it answers.
+     * The page's Confluence comments not imported before, oldest first, by their authors and at their times. A reply joins
+     * the thread of the comment it answers, also one imported before the wiki had threads.
      */
     private async writeComments(item: Item, comments: CfComment[]): Promise<void> {
         // A page recreated in place of a deleted one gets every comment again: those imported before stay on the deleted page.
         const done = this.records.get("comment")!;
-        const anchors = new Map<string, CommentAnchor | null>();
+        /** The wiki comment that starts the thread of each Confluence comment. */
+        const threads = new Map<string, string>();
+        const resolved = new Set<string>();
         for (const comment of [...comments].sort((a, b) => (a.history?.createdDate ?? "").localeCompare(b.history?.createdDate ?? ""))) {
-            const parent = [...(comment.ancestors ?? [])].reverse().find((a) => anchors.has(a.id))?.id;
-            const quote = cleanAnchorQuote(comment.extensions?.inlineProperties?.originalSelection ?? "");
-            const anchor = parent ? anchors.get(parent)! : quote ? { blockId: null, quote: clip(quote, ANCHOR_QUOTE_MAX) } : null;
-            anchors.set(comment.id, anchor);
+            const answered = [...(comment.ancestors ?? [])].reverse().find((a) => threads.has(a.id))?.id;
+            const thread = answered === undefined ? null : threads.get(answered)!;
             const previous = done.get(comment.id);
-            if (previous && this.commentPages.get(previous.targetId) === item.targetId) continue;
+            const known = previous && this.commentsHere.get(previous.targetId);
+            if (previous && known && known.page_id === item.targetId) {
+                threads.set(comment.id, thread ?? previous.targetId);
+                if (known.resolved) resolved.add(previous.targetId);
+                if (thread) await joinThread(this.options.db, previous.targetId, thread);
+                continue;
+            }
+            // Deleted from this page in the wiki (forgetComments): it stays deleted.
+            if (previous?.targetId === item.targetId) continue;
+            const quote = cleanAnchorQuote(comment.extensions?.inlineProperties?.originalSelection ?? "");
+            const anchor = quote && !thread ? { blockId: null, quote: clip(quote, ANCHOR_QUOTE_MAX) } : null;
             await this.resolveUsers(comment);
-            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", this.context(item)).markdown.trim();
+            const markdown = storageToMarkdown(comment.body?.storage?.value ?? "", { ...this.context(item), withoutHtml: true }).markdown.trim();
             if (!markdown) continue;
             const author = comment.history?.createdBy;
             const by = author ? await this.people!.user(author) : undefined;
             const signed = author && !by ? `${this.labels.commentBy(author.displayName ?? author.username ?? "")}\n\n${markdown}` : markdown;
             try {
-                const added = await this.services.addComment(this.actor, item.targetId!, clip(signed, COMMENT_MAX_CHARS), anchor);
-                await attributeComment(this.options.db, added.id, { by, at: comment.history?.createdDate }, comment.extensions?.resolution?.status === "resolved");
+                const added = await this.services.addComment(this.actor, item.targetId!, clip(signed, COMMENT_MAX_CHARS), anchor, thread);
+                threads.set(comment.id, thread ?? added.id);
+                if (!thread && comment.extensions?.resolution?.status === "resolved") resolved.add(added.id);
+                await attributeComment(this.options.db, added.id, { by, at: comment.history?.createdDate });
+                // An imported reply does not open its thread, as one written in the wiki does.
+                if (resolved.has(thread ?? added.id)) await resolveThread(this.options.db, thread ?? added.id);
                 await this.sources.save({ kind: "comment", sourceId: comment.id, targetId: added.id, sourceVersion: comment.version?.number ?? null, targetVersion: null, sourceUrl: item.url });
                 item.report.comments = (item.report.comments ?? 0) + 1;
                 this.summary.comments++;
@@ -827,6 +855,29 @@ class ConfluenceImport {
             }
         }
         this.summary.favourites = added;
+    }
+
+    /** With a directory: who watches the imported pages and spaces. Access is checked when they are notified. */
+    private async writeWatches(): Promise<void> {
+        const { directory, db } = this.options;
+        if (!directory || this.dryRun) return;
+        const watches: { userId: string; target: WatchTarget }[] = [];
+        for (const watch of directory.watches) {
+            const target = this.watched(watch);
+            const userId = target && (await this.people!.user({ username: watch.username }));
+            if (userId) watches.push({ userId, target });
+        }
+        this.summary.watches = await importWatches(db, watches);
+    }
+
+    /** What a Confluence watch follows in the wiki; undefined for a page or space this run does not import. */
+    private watched({ pageId, space }: { pageId: string | null; space: string | null }): WatchTarget | undefined {
+        if (pageId === null) {
+            const id = space === null ? undefined : this.spaces.get(space)?.id;
+            return id === undefined ? undefined : { type: "space", id };
+        }
+        const item = this.items.get(pageId);
+        return item && this.live(item) ? { type: "page", id: item.targetId! } : undefined;
     }
 
     /**
@@ -863,14 +914,20 @@ class ConfluenceImport {
     private context(item: Item): StorageContext {
         const lookup = (ref: PageRef): Item | undefined => this.byTitle.get(titleKey(ref.spaceKey ?? item.space, ref.title));
         const own = this.files.get(item.page.id) ?? new Map<string, string>();
+        const attachmentHref = (ref: AttachmentRef): string | undefined => (ref.page ? this.files.get(lookup(ref.page)?.page.id ?? "") : own)?.get(ref.fileName);
         return {
             pageHref: (ref) => {
                 const target = lookup(ref)?.targetId;
                 return target ? `/p/${target}` : undefined;
             },
             sourcePageHref: (ref) => this.client.webUrl(`/display/${encodeURIComponent(ref.spaceKey ?? item.space)}/${encodeURIComponent(ref.title)}`),
-            attachmentHref: (ref) => (ref.page ? this.files.get(lookup(ref.page)?.page.id ?? "") : own)?.get(ref.fileName),
-            userName: (ref) => this.users.get(userKey(ref)),
+            attachmentHref,
+            imageSize: (ref) => this.imageSizes.get(attachmentHref(ref) ?? ""),
+            userName: (ref) => this.users.get(userKey(ref))?.displayName,
+            userId: (ref) => {
+                const user = this.users.get(userKey(ref));
+                return user && this.people?.known(user);
+            },
             attachments: [...own].map(([fileName, href]) => ({ fileName, href })),
             sourceUrl: item.url,
             labels: this.labels,
@@ -889,24 +946,37 @@ class ConfluenceImport {
         return names.filter((n) => codePointLength(n) <= MAX_TAG_CHARS);
     }
 
-    /** Names of the people the page mentions, asked from Confluence once per person for the whole run. */
+    /** Reads the pixel sizes of images by address, once per file. A file that stayed in Confluence is not measured. */
+    private async measureImages(hrefs: readonly (string | undefined)[]): Promise<void> {
+        for (const href of hrefs) {
+            if (!href?.startsWith(ATTACHMENTS) || this.imageSizes.has(href)) continue;
+            const file = await this.services.getAttachment(this.actor, href.slice(ATTACHMENTS.length)).catch(undefinedIfMissing);
+            this.imageSizes.set(href, file && pixelSize(file.data));
+        }
+    }
+
+    /** The people the page mentions, asked from Confluence once per person for the whole run. */
     private async resolveUsers(page: Pick<CfPage, "body" | "version" | "history">): Promise<void> {
         for (const user of [page.version?.by, page.history?.createdBy]) if (user) this.remember(user);
-        const mentioned = [...(page.body?.storage?.value ?? "").matchAll(/<ri:user\b([^>]*)>/g)].map((m) => attrsOf(m[1])).filter((ref) => !this.users.has(userKey(ref)));
+        const mentioned = new Map([...(page.body?.storage?.value ?? "").matchAll(/<ri:user\b([^>]*)>/g)].map((m) => attrsOf(m[1])).map((ref) => [userKey(ref), ref]));
         await Promise.all(
-            mentioned.map(async (ref) => {
-                const user = await this.client.user(ref).catch(() => undefined);
-                if (user) this.remember(user);
-                if (!this.users.has(userKey(ref))) this.users.set(userKey(ref), undefined);
+            [...mentioned].map(async ([key, ref]) => {
+                if (!this.users.has(key)) {
+                    const user = await this.client.user(ref).catch(() => undefined);
+                    if (user) this.remember(user);
+                    if (!this.users.has(key)) this.users.set(key, undefined);
+                }
+                // Before the text is converted: a mention needs the account.
+                const known = this.users.get(key);
+                if (known && this.options.users === "create") await this.people?.user(known);
             }),
         );
     }
 
-    private remember({ displayName, accountId, userKey: key, username }: CfUser): void {
+    private remember(user: CfUser): void {
+        const { displayName, accountId, userKey: key, username } = user;
         if (!displayName) return;
-        if (accountId) this.users.set(userKey({ accountId }), displayName);
-        if (key) this.users.set(userKey({ userKey: key }), displayName);
-        if (username) this.users.set(userKey({ username }), displayName);
+        for (const ref of [{ accountId }, { userKey: key }, { username }]) if (Object.values(ref)[0]) this.users.set(userKey(ref), user);
     }
 
     // ---- report

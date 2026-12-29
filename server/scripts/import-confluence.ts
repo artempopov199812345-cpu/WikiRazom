@@ -14,7 +14,6 @@ import { ConfluenceArchive } from "../src/import/confluence/archive.js";
 import { ConfluenceDirectory } from "../src/import/confluence/directory.js";
 import { importConfluence, type ImportSelection, type ImportSummary, type PagePreview, type PageReport } from "../src/import/confluence/run.js";
 import type { UserPolicy } from "../src/import/confluence/principals.js";
-import { createServices } from "../src/services.js";
 import { adminActor, withToolDb } from "../src/tool-db.js";
 
 const USAGE = `Використання: npm run import:confluence -w server -- --url <адреса Confluence> --as <email адміністратора>
@@ -32,7 +31,7 @@ const USAGE = `Використання: npm run import:confluence -w server -- 
   --permissions           перенести права просторів і обмеження сторінок
   --users existing|create з --permissions: людей без облікового запису лише показати у звіті (типово) або створити
   --user-map FILE         CSV «користувач Confluence,email» для Confluence, що не показує пошту
-  --directory FILE        вивантаження людей, груп і прав з бази Confluence Server/DC (запит у docs/import-confluence.md):
+  --directory FILE        вивантаження людей, груп, прав і підписок з бази Confluence Server/DC (запит у docs/import-confluence.md):
                           кожен отримує обліковий запис зі своїм паролем; права просторів беруться звідти.
                           Без --space, --pages і --cql переносить лише людей і групи
   --time-zone ZONE        зона сервера Confluence (IANA, наприклад Europe/Kyiv) для часу підписів з --directory; типово UTC
@@ -145,7 +144,7 @@ function printSummary(summary: ImportSummary): void {
     console.log(`Попередження: ${counts(summary.warnings)}`);
     console.log(`Файли не прийнято: ${counts(summary.refusedFiles)}`);
     if (summary.accounts) console.log(`Облікові записи: ${counts(summary.accounts)}`);
-    console.log(`Коментарі: ${summary.comments}${summary.favourites === undefined ? "" : `, обране: ${summary.favourites}`}${summary.acknowledgements === undefined ? "" : `, ознайомлення: ${summary.acknowledgements}`}`);
+    console.log(`Коментарі: ${summary.comments}${summary.favourites === undefined ? "" : `, обране: ${summary.favourites}`}${summary.watches === undefined ? "" : `, підписки: ${summary.watches}`}${summary.acknowledgements === undefined ? "" : `, ознайомлення: ${summary.acknowledgements}`}`);
     if (summary.unknownUsers.length) console.log(`Невідомі користувачі: ${summary.unknownUsers.join(", ")}`);
 }
 
@@ -182,7 +181,6 @@ async function main(): Promise<void> {
             const summary = await importConfluence({
                 client,
                 db,
-                services: createServices(db),
                 actor: await adminActor(db, as),
                 select,
                 targets: targets(args),

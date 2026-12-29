@@ -133,10 +133,10 @@ function remember<T>(map: Map<string, Promise<T>>, key: string, load: () => Prom
     return hit;
 }
 
-async function loadSpaceAcl(db: Db, spaceId: string): Promise<SpaceAcl> {
+async function loadSpaceAcl(db: Db, spaceId: string, withTrash = false): Promise<SpaceAcl> {
     const archived = await db.one<{ archived: boolean }>("SELECT archived_at IS NOT NULL AS archived FROM spaces WHERE id = $1", [spaceId]);
     const pages = await db.query<PageNode>(
-        "SELECT id, parent_id, owner_id, created_by_type, created_by_id FROM pages WHERE space_id = $1 AND deleted_at IS NULL",
+        `SELECT id, parent_id, owner_id, created_by_type, created_by_id FROM pages WHERE space_id = $1${withTrash ? "" : " AND deleted_at IS NULL"}`,
         [spaceId],
     );
     const grants = await db.query<GrantRow>(
@@ -228,6 +228,15 @@ export async function loadPrincipals(db: Db, actor: Actor): Promise<Principals> 
     return principalsOf(db, await accessCache(db), actor);
 }
 
+/** Перше явне правило на шляху від сторінки до простору. */
+export function explicitLevel(path: readonly string[], byResource: ReadonlyMap<string, GrantRow[]>, p: Principals): Level | undefined {
+    for (const id of path) {
+        const level = decide(byResource.get(id), p);
+        if (level !== undefined) return level;
+    }
+    return undefined;
+}
+
 /** Decide a node from its grants; undefined = no grant matches, keep walking up. */
 function decide(grants: GrantRow[] | undefined, p: Principals): Level | undefined {
     if (!grants?.length) return undefined;
@@ -265,7 +274,10 @@ export interface SpaceAccess {
 }
 
 async function spaceAccessWith(db: Db, c: AccessCache | undefined, actor: Actor, spaceId: string, p?: Principals): Promise<SpaceAccess> {
-    const acl = await spaceAclOf(db, c, spaceId);
+    return accessFrom(db, c, await spaceAclOf(db, c, spaceId), actor, spaceId, p);
+}
+
+async function accessFrom(db: Db, c: AccessCache | undefined, acl: SpaceAcl, actor: Actor, spaceId: string, p?: Principals): Promise<SpaceAccess> {
     const levels = new Map<string, Level>();
     // An archived space grants nothing to anyone, admins included.
     if (acl.archived) {
@@ -288,6 +300,14 @@ async function spaceAccessWith(db: Db, c: AccessCache | undefined, actor: Actor,
 /** Access of one actor on one space, with one access-version check. */
 export async function spaceAccess(db: Db, actor: Actor, spaceId: string): Promise<SpaceAccess> {
     return spaceAccessWith(db, await accessCache(db), actor, spaceId);
+}
+
+/**
+ * spaceAccess that also covers the pages in the trash. A deleted page keeps its parent and its grants, so its level is
+ * the one it would have if it came back now. Read without the cache: only the trash asks for it.
+ */
+export async function spaceAccessWithTrash(db: Db, actor: Actor, spaceId: string): Promise<SpaceAccess> {
+    return accessFrom(db, await accessCache(db), await loadSpaceAcl(db, spaceId, true), actor, spaceId);
 }
 
 /** Level on a space itself (governs creating top-level pages, managing the space). Reads no page rows. */

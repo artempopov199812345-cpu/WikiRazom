@@ -16,6 +16,7 @@ const PagePage = lazy(() => import("./pages/PagePage").then((m) => ({ default: m
 const ProposalsPage = lazy(() => import("./pages/ProposalsPage").then((m) => ({ default: m.ProposalsPage })));
 const ProposalPage = lazy(() => import("./pages/ProposalPage").then((m) => ({ default: m.ProposalPage })));
 const StalePage = lazy(() => import("./pages/StalePage").then((m) => ({ default: m.StalePage })));
+const NotificationsPage = lazy(() => import("./pages/NotificationsPage").then((m) => ({ default: m.NotificationsPage })));
 const AdminPage = lazy(() => import("./pages/AdminPage").then((m) => ({ default: m.AdminPage })));
 const HelpPage = lazy(() => import("./pages/HelpPage").then((m) => ({ default: m.HelpPage })));
 
@@ -33,6 +34,7 @@ const router = createBrowserRouter(
                     <Route path="proposals" element={<ProposalsPage />} />
                     <Route path="proposals/:proposalId" element={<ProposalPage />} />
                     <Route path="stale" element={<StalePage />} />
+                    <Route path="notifications" element={<NotificationsPage />} />
                     <Route path="admin" element={<AdminPage />} />
                     <Route path="help" element={<HelpPage />} />
                     <Route path="*" element={<NotFoundPage />} />

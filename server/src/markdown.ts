@@ -7,7 +7,9 @@
  * editor uses; normalization is stable after one pass, so the editor round-trip becomes a no-op.
  */
 import { ServerBlockNoteEditor } from "@blocknote/server-util";
-import { writeMarkdown } from "./content/collapsible.js";
+import { spreadBlockColors } from "./content/colors.js";
+import { writeDocument } from "./content/document.js";
+import { readDocument } from "./content/literal-tags.js";
 import { FenceTracker } from "./content/markdown-scan.js";
 import type { MarkdownPool } from "./workers/markdown-pool.js";
 
@@ -62,9 +64,9 @@ export async function convertMarkdown(md: string): Promise<string> {
     const { text, callouts } = protectCallouts(md);
     try {
         editor ??= ServerBlockNoteEditor.create();
-        const blocks = await editor.tryParseMarkdownToBlocks(text);
         const server = editor;
-        const written = await server._withJSDOM(async () => writeMarkdown(blocks, (run) => server.editor.blocksToMarkdownLossy(run)));
+        const blocks = await server._withJSDOM(async () => readDocument(text, (source) => server.editor.tryParseMarkdownToBlocks(source)));
+        const written = await server._withJSDOM(async () => writeDocument(spreadBlockColors(blocks), (run) => server.editor.blocksToMarkdownLossy(run)));
         return cheapCanonical(restoreCallouts(written, callouts));
     } catch (err) {
         // Pathological nesting (for example thousands of "> " markers) exhausts the stack inside the converter.

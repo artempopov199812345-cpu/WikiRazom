@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { createServer as createNetServer, type AddressInfo } from "node:net";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -24,6 +24,7 @@ import {
     settingValue,
     UPLOAD_TYPE_OPTIONS,
 } from "../src/settings/index.js";
+import { parseMail, startSmtp } from "./helpers/smtp-fake.js";
 
 // ---- fake Anthropic upstream -----------------------------------------------------------
 
@@ -396,6 +397,8 @@ describe("validation and writes", () => {
         ["model outside the allowlist", { "ai.answerModel": "claude-opus-5" }],
         ["unknown timezone", { "general.timezone": "Mars/Olympus" }],
         ["time not HH:MM", { "digest.time": "9:00" }],
+        ["digest recipient with a name", { "digest.smtpTo": ["Team<team@x.example>"] }],
+        ["digest webhook with a password", { "digest.webhookUrl": "https://hook:secret@example.com/x" }],
         ["empty secret", { "ai.apiKey": "" }],
         ["bad url", { "general.publicUrl": "ftp://wiki.example.com" }],
         ["values is an array", "array"],
@@ -875,32 +878,32 @@ describe("live checks", () => {
         }
     });
 
-    it("smtp: connects and sends EHLO; a closed port is reported without a secret", async () => {
-        const server = createNetServer((socket) => {
-            socket.write("220 fake.test ESMTP ready\r\n");
-            socket.on("data", (chunk) => {
-                if (chunk.toString("latin1").startsWith("EHLO")) socket.write("250-fake.test\r\n250 SIZE 1000\r\n");
-            });
-        });
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-        const port = (server.address() as AddressInfo).port;
+    it("smtp: mails the administrator who asks; a refusal names the reason, never the server's words or the password", async () => {
+        const secret = "smtp-pass-SECRET-112233";
+        const check = async () => {
+            const res = await call("POST", "/api/admin/settings/test/smtp", { cookie: adminCookie });
+            expect(res.body).not.toMatch(/SECRET|bad credentials/);
+            return res.json();
+        };
+        await patch({ "digest.smtpHost": null, "digest.smtpFrom": null, "digest.smtpUser": null });
+        expect(await check()).toEqual({ ok: false, message: "Не вказано SMTP-сервер" });
+        const [open, strict] = await Promise.all([startSmtp(), startSmtp(false)]);
         try {
-            await patch({ "digest.smtpHost": "127.0.0.1", "digest.smtpPort": port, "digest.smtpTls": "none", "digest.smtpPassword": "smtp-pass-SECRET-112233" });
-            const ok = await call("POST", "/api/admin/settings/test/smtp", { cookie: adminCookie });
-            expect(ok.json().ok).toBe(true);
-            expect(ok.body).not.toContain("smtp-pass-SECRET-112233");
-        } finally {
-            await new Promise<void>((resolve) => server.close(() => resolve()));
-        }
+            await patch({ "digest.smtpHost": "127.0.0.1", "digest.smtpPort": open.port, "digest.smtpTls": "none", "digest.smtpPassword": secret });
+            expect(await check()).toEqual({ ok: false, message: "Не вказано адресу відправника" });
+            await patch({ "digest.smtpUser": "wiki", "digest.smtpFrom": "wiki@settings.test" });
+            expect(await check()).toEqual({ ok: true, message: `Лист надіслано на ${ADMIN_EMAIL}` });
+            expect(open.messages.map((raw) => parseMail(raw).headers.To)).toEqual([ADMIN_EMAIL]);
+            expect(open.commands).toContain(Buffer.from(secret).toString("base64"));
 
-        const closed = createNetServer();
-        await new Promise<void>((resolve) => closed.listen(0, "127.0.0.1", () => resolve()));
-        const deadPort = (closed.address() as AddressInfo).port;
-        await new Promise<void>((resolve) => closed.close(() => resolve()));
-        await patch({ "digest.smtpPort": deadPort });
-        const refused = await call("POST", "/api/admin/settings/test/smtp", { cookie: adminCookie });
-        expect(refused.json().ok).toBe(false);
-        expect(refused.json().message).toContain("Не вдалося з'єднатися");
+            await patch({ "digest.smtpPort": strict.port });
+            expect(await check()).toEqual({ ok: false, message: "SMTP-сервер не прийняв логін або пароль (535)" });
+            await patch({ "digest.smtpPort": open.port, "digest.smtpTls": "starttls" });
+            expect(await check()).toEqual({ ok: false, message: "SMTP-сервер відмовив (STARTTLS 502)" });
+        } finally {
+            await Promise.all([open.close(), strict.close()]);
+        }
+        expect(await check()).toEqual({ ok: false, message: "Не вдалося з'єднатися з SMTP-сервером (ECONNREFUSED)" });
     });
 
     it("webhook: a POST ping through the outbound guard; private targets need WEBHOOK_ALLOW_PRIVATE", async () => {

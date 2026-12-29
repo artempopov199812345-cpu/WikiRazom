@@ -13,12 +13,14 @@ export function directoryExport(
     permissions: [string | null, string, string | null, string | null][],
     favourites: [string, string][] = [],
     signatures: Record<string, unknown>[] = [],
+    watches: { username: string; pageId?: string; space?: string }[] = [],
 ): string {
     return [
         ...users.map(([username, email, more]) => ({ kind: "user", username, userKey: `key-${username}`, email, name: username.toUpperCase(), active: "T", credential: HASH, lastLogin: null, ...more })),
         ...members.map(([group, username]) => ({ kind: "member", group, username })),
         ...permissions.map(([space, type, group, username]) => ({ kind: "permission", space, type, group, username })),
         ...favourites.map(([username, pageId]) => ({ kind: "favourite", username, pageId })),
+        ...watches.map(({ username, pageId = null, space = null }) => ({ kind: "watch", username, pageId, space })),
         ...signatures.map((record) => ({ kind: "signature", value: signatureRecord(record) })),
     ]
         .map((line) => JSON.stringify(line))

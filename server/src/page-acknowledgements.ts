@@ -4,16 +4,19 @@
  * version they read is kept with the mark. Marks carried over from another wiki keep their date and the text they were
  * given under, and one person may have several of them. Humans only: an agent reads the state, never acknowledges.
  */
+import { acknowledgementsOn, askedBy } from "./acknowledgement-audience.js";
 import { type Db, newId } from "./db.js";
+import { askToAcknowledge, markAcknowledged } from "./notifications.js";
 import { looksAfter, readablePage } from "./page-feedback.js";
 import { audit } from "./services.js";
-import { settingsFor } from "./settings/store.js";
 import { type Actor, badRequest, conflict, forbidden } from "./types.js";
 
 /** The text shown with the button is at most this many characters (code points). */
 export const ACK_STATEMENT_CHARS = 300;
 /** People and groups one page can ask. */
 export const ACK_AUDIENCE_MAX = 500;
+/** A person asked or reminded less than this many minutes ago is not reminded again. */
+export const REMIND_AGAIN_MIN = 60;
 
 const HUMANS_ONLY = "Підтверджувати ознайомлення можуть лише люди";
 const SWITCHED_OFF = "Ознайомлення вимкнено адміністратором";
@@ -106,12 +109,6 @@ const markOf = (row: MarkRow): AcknowledgementMark => ({
 /** One line, outer white space trimmed, cut to ACK_STATEMENT_CHARS code points. */
 export const cleanStatement = (raw: string): string => [...raw.replace(/\s+/g, " ").trim()].slice(0, ACK_STATEMENT_CHARS).join("").trimEnd();
 
-async function switchedOn(db: Db): Promise<boolean> {
-    const settings = settingsFor(db);
-    await settings.ready;
-    return settings.get("content.acknowledgementsEnabled");
-}
-
 async function myMark(db: Db, userId: string, pageId: string): Promise<AcknowledgementMark | null> {
     const row = await db.one<MarkRow>(
         `SELECT acknowledged_at, page_version, imported, statement FROM page_acknowledgements
@@ -119,6 +116,16 @@ async function myMark(db: Db, userId: string, pageId: string): Promise<Acknowled
         [pageId, userId],
     );
     return row ? markOf(row) : null;
+}
+
+/** Active people the page asks who have not acknowledged it. */
+async function waitingFor(db: Db, pageId: string): Promise<string[]> {
+    const rows = await db.query<{ id: string }>(
+        `SELECT u.id FROM (${askedBy("$1")}) asked JOIN users u ON u.id = asked.user_id
+         WHERE NOT u.disabled AND NOT EXISTS (SELECT 1 FROM page_acknowledgements k WHERE k.page_id = $1 AND k.user_id = u.id)`,
+        [pageId],
+    );
+    return rows.map((row) => row.id);
 }
 
 async function reportOf(db: Db, pageId: string): Promise<AcknowledgementReport> {
@@ -131,16 +138,8 @@ async function reportOf(db: Db, pageId: string): Promise<AcknowledgementReport> 
          ORDER BY a.principal_type DESC, 3`,
         [pageId],
     );
-    // A group asks its members now; the built-in "everyone" group asks every active person.
     const rows = await db.query<MarkRow & { user_id: string; name: string; asked: boolean; acknowledged_at: Date | string | null }>(
-        `WITH asked AS (
-             SELECT principal_id AS user_id FROM acknowledgement_audience WHERE page_id = $1 AND principal_type = 'user'
-             UNION SELECT m.member_id FROM acknowledgement_audience a
-                 JOIN group_members m ON m.group_id = a.principal_id AND m.member_type = 'user'
-                 WHERE a.page_id = $1 AND a.principal_type = 'group'
-             UNION SELECT u.id FROM acknowledgement_audience a JOIN groups g ON g.id = a.principal_id AND g.is_everyone
-                 CROSS JOIN users u WHERE a.page_id = $1 AND a.principal_type = 'group'
-         )
+        `WITH asked AS (${askedBy("$1")})
          SELECT u.id AS user_id, u.name, (u.id IN (SELECT user_id FROM asked) AND NOT u.disabled) AS asked,
                 k.acknowledged_at, k.page_version, k.imported, k.statement
          FROM users u LEFT JOIN page_acknowledgements k ON k.page_id = $1 AND k.user_id = u.id
@@ -160,7 +159,7 @@ async function reportOf(db: Db, pageId: string): Promise<AcknowledgementReport> 
 /** The page's acknowledgement as the actor sees it. Readable pages only. */
 export async function getAcknowledgement(db: Db, actor: Actor, pageId: string): Promise<PageAcknowledgement> {
     const { page, level } = await readablePage(db, actor, pageId);
-    if (!(await switchedOn(db))) return OFF;
+    if (!(await acknowledgementsOn(db))) return OFF;
     const request = await db.one<{ statement: string }>("SELECT statement FROM acknowledgement_requests WHERE page_id = $1", [page.id]);
     const mine = actor.type === "user" ? await myMark(db, actor.id, page.id) : null;
     if (!request) return { ...OFF, mine };
@@ -168,16 +167,19 @@ export async function getAcknowledgement(db: Db, actor: Actor, pageId: string): 
     return { enabled: true, statement: request.statement, mine, report };
 }
 
+/** Taken first by every change of a page's acknowledgement: they take turns, and take their locks in one order. */
+const lockPage = (t: Db, pageId: string) => t.one("SELECT id FROM pages WHERE id = $1 FOR UPDATE", [pageId]);
+
 /** The page as one the actor may set acknowledgement up on: a person who looks after it, with the feature on. */
 async function managedPage(db: Db, actor: Actor, pageId: string) {
     if (actor.type !== "user") throw forbidden(HUMANS_ONLY);
     const { page, level } = await readablePage(db, actor, pageId);
     if (!looksAfter(actor, level, page)) throw forbidden("Ознайомлення налаштовують редактори сторінки");
-    if (!(await switchedOn(db))) throw forbidden(SWITCHED_OFF);
+    if (!(await acknowledgementsOn(db))) throw forbidden(SWITCHED_OFF);
     return page;
 }
 
-/** Turns acknowledgement on, or changes its text and audience. Marks already given stay. */
+/** Turns acknowledgement on, or changes its text and audience. Marks already given stay. People not asked before are notified. */
 export async function setAcknowledgement(db: Db, actor: Actor, pageId: string, input: AcknowledgementSetup): Promise<PageAcknowledgement> {
     const page = await managedPage(db, actor, pageId);
     const audience = [...new Map(input.audience.map((a) => [`${a.type}:${a.id}`, a])).values()];
@@ -190,11 +192,13 @@ export async function setAcknowledgement(db: Db, actor: Actor, pageId: string, i
     );
     if (Number(known?.n ?? 0) !== audience.length) throw badRequest(UNKNOWN_AUDIENCE);
     await db.tx(async (t) => {
+        await lockPage(t, page.id);
         await t.query(
             `INSERT INTO acknowledgement_requests (page_id, statement, enabled_by) VALUES ($1, $2, $3)
              ON CONFLICT (page_id) DO UPDATE SET statement = EXCLUDED.statement`,
             [page.id, cleanStatement(input.statement ?? ""), actor.id],
         );
+        const askedBefore = new Set(await waitingFor(t, page.id));
         await t.query("DELETE FROM acknowledgement_audience WHERE page_id = $1", [page.id]);
         await t.query(
             `INSERT INTO acknowledgement_audience (page_id, principal_type, principal_id)
@@ -202,15 +206,38 @@ export async function setAcknowledgement(db: Db, actor: Actor, pageId: string, i
             [page.id, audience.map((a) => a.type), audience.map((a) => a.id)],
         );
         await audit(t, actor, REQUIRED, "page", page.id, { pageId: page.id, audience: audience.length });
+        const asked = await waitingFor(t, page.id);
+        await askToAcknowledge(t, actor, page.id, asked.filter((id) => !askedBefore.has(id)));
     });
     return getAcknowledgement(db, actor, page.id);
+}
+
+/** Asks again those who have not acknowledged, except the ones asked just now. Returns how many people were reminded. */
+export async function remindToAcknowledge(db: Db, actor: Actor, pageId: string): Promise<{ reminded: number }> {
+    const page = await managedPage(db, actor, pageId);
+    return db.tx(async (t) => {
+        // Of two reminders at once the second finds everyone just reminded.
+        await lockPage(t, page.id);
+        if (!(await t.one("SELECT 1 FROM acknowledgement_requests WHERE page_id = $1", [page.id]))) throw conflict(NOT_ASKED);
+        const recent = await t.query<{ id: string }>(
+            `SELECT user_id AS id FROM notifications WHERE page_id = $1 AND kind = 'acknowledgement' AND updated_at > now() - $2::int * interval '1 minute'`,
+            [page.id, REMIND_AGAIN_MIN],
+        );
+        const skipped = new Set([actor.id, ...recent.map((row) => row.id)]);
+        const people = (await waitingFor(t, page.id)).filter((id) => !skipped.has(id));
+        if (people.length > 0) {
+            await askToAcknowledge(t, actor, page.id, people);
+            await audit(t, actor, "acknowledgement.remind", "page", page.id, { pageId: page.id, people: people.length });
+        }
+        return { reminded: people.length };
+    });
 }
 
 /** Turns acknowledgement off. The marks given stay, and come back with it. Idempotent. */
 export async function removeAcknowledgement(db: Db, actor: Actor, pageId: string): Promise<void> {
     const page = await managedPage(db, actor, pageId);
     await db.tx(async (t) => {
-        await t.one("SELECT id FROM pages WHERE id = $1 FOR UPDATE", [page.id]);
+        await lockPage(t, page.id);
         const removed = await t.query("DELETE FROM acknowledgement_requests WHERE page_id = $1 RETURNING page_id", [page.id]);
         if (!removed.length) return;
         await t.query("INSERT INTO acknowledgement_opt_outs (page_id) VALUES ($1) ON CONFLICT DO NOTHING", [page.id]);
@@ -227,7 +254,7 @@ export async function acknowledge(db: Db, actor: Actor, pageId: string, version:
     const { page } = await readablePage(db, actor, pageId);
     const read = version;
     if (read < 1 || read > Number(page.version)) throw badRequest(NO_SUCH_VERSION);
-    if (!(await switchedOn(db))) throw forbidden(SWITCHED_OFF);
+    if (!(await acknowledgementsOn(db))) throw forbidden(SWITCHED_OFF);
     if (!(await db.one("SELECT 1 FROM acknowledgement_requests WHERE page_id = $1", [page.id]))) throw conflict(NOT_ASKED);
     if (!(await myMark(db, actor.id, page.id))) {
         const added = await db.query(
@@ -237,6 +264,7 @@ export async function acknowledge(db: Db, actor: Actor, pageId: string, version:
         );
         if (added.length) await audit(db, actor, "page.acknowledge", "page", page.id, { pageId: page.id, version: read });
     }
+    await markAcknowledged(db, actor.id, page.id);
     return getAcknowledgement(db, actor, page.id);
 }
 

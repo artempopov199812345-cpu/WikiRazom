@@ -45,6 +45,7 @@
     "mermaid": "^12.2.0",
     "motion": "^14.3.0",
     "pdfjs-dist": "^6.5.438",
+    "prosemirror-state": "^1.4.4",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",
     "react-router-dom": "^7.18.4",

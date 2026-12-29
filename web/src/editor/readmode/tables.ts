@@ -66,9 +66,31 @@ export function cellText(cell: Element | undefined): string {
     return raw.replace(/\s+/g, " ").trim();
 }
 
-/** Text of every cell, row by row, in the order the rows are shown now. */
-export function tableMatrix(table: HTMLTableElement): string[][] {
-    return Array.from(table.rows, (row) => Array.from(row.cells, (cell) => cellText(cell)));
+/**
+ * Text of every position of the table, row by row, in the order the rows are shown now. A merged cell gives its text once,
+ * at its top left position, and leaves the others it covers empty, so every text stays in its column. With `repeatMerged`
+ * it fills them all, for a view that sorts or filters the rows apart.
+ */
+export function tableMatrix(table: HTMLTableElement, { repeatMerged = false } = {}): string[][] {
+    const rows = Array.from(table.rows);
+    const matrix: string[][] = rows.map(() => []);
+    rows.forEach((row, r) => {
+        let column = 0;
+        for (const cell of Array.from(row.cells)) {
+            while (matrix[r][column] !== undefined) column++;
+            const bottom = Math.min(rows.length, r + cell.rowSpan);
+            const text = cellText(cell);
+            for (let covered = r; covered < bottom; covered++) {
+                for (let offset = 0; offset < cell.colSpan; offset++) matrix[covered][column + offset] = repeatMerged || (covered === r && offset === 0) ? text : "";
+            }
+            column += cell.colSpan;
+        }
+    });
+    return matrix.map((row) => Array.from(row, (text) => text ?? ""));
+}
+
+function hasMergedCells(table: HTMLTableElement): boolean {
+    return Array.from(table.rows).some((row) => Array.from(row.cells).some((cell) => cell.colSpan > 1 || cell.rowSpan > 1));
 }
 
 /** Leading rows whose cells are all header cells. */
@@ -124,8 +146,8 @@ export function scanTables(root: ParentNode): TableEntry[] {
         }
 
         const headerCount = leadingHeaderRows(table);
-        // A table can be sorted when it has a header row and at least two rows below it.
-        const sortable = headerCount > 0 && table.rows.length - headerCount >= 2;
+        // A table can be sorted when it has a header row, at least two rows below it, and no cell that ties rows or columns together.
+        const sortable = headerCount > 0 && table.rows.length - headerCount >= 2 && !hasMergedCells(table);
         const sortCells = sortable ? Array.from(table.rows[headerCount - 1].cells) : [];
 
         const toolbarHost = hostFor(block, "readmode-table-tools");

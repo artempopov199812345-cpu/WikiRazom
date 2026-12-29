@@ -1,10 +1,11 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:net";
 import { randomBytes } from "node:crypto";
 import pg from "pg";
+import { filePath, isIntact } from "../src/files.js";
 import { verifyStudioFile } from "./backup-studio.js";
 import { findPgBin, restore } from "./backup-lib.js";
 import {initdbArgs} from "./pg-initdb.js";
@@ -13,6 +14,7 @@ import {initdbArgs} from "./pg-initdb.js";
 export async function verifyRestore(archive:string, check?: (client: pg.Client) => Promise<void>) {
     const dir=mkdtempSync(join(tmpdir(),"wrz-verify-"));
     const data=join(dir,"pg");
+    const files=join(dir,"files");
     const old=process.env.PGPASSWORD;
     const password=randomBytes(32).toString("hex");
     let started=false;
@@ -30,14 +32,17 @@ export async function verifyRestore(archive:string, check?: (client: pg.Client) 
         started=true;
         process.env.PGPASSWORD=password;
         const url="postgresql://verify@127.0.0.1:"+port+"/postgres";
-        const result=await restore({target:{kind:"postgres",url},in:archive,studioDir:join(dir,"studio")});
+        const result=await restore({target:{kind:"postgres",url},in:archive,studioDir:join(dir,"studio"),filesDir:files});
         const client=new pg.Client({connectionString:url});
         await client.connect();
         try{
             const blobs=(await client.query("SELECT to_regclass('attachment_blobs') AS t")).rows[0].t;
             const query=blobs?"SELECT a.*,b.data AS payload FROM attachments a LEFT JOIN attachment_blobs b USING(sha256) WHERE a.deleted_at IS NULL":"SELECT *,data AS payload FROM attachments WHERE deleted_at IS NULL";
-            const stats=(await client.query("SELECT (SELECT count(*) FROM pages) pages, (SELECT count(*) FROM users) users, count(*) files, count(*) FILTER (WHERE payload IS NULL OR size_bytes<>octet_length(payload) OR sha256<>encode(sha256(payload),'hex')) broken FROM ("+query+") active")).rows[0];
+            const stats=(await client.query("SELECT (SELECT count(*) FROM pages) pages, (SELECT count(*) FROM users) users, count(*) files, count(*) FILTER (WHERE payload IS NOT NULL AND (size_bytes<>octet_length(payload) OR sha256<>encode(sha256(payload),'hex'))) broken FROM ("+query+") active")).rows[0];
             if(Number(stats.broken))throw Error("Пошкоджені вкладення");
+            // Файли поза базою: кожен має бути в архіві, цілий і того розміру, який названо в базі.
+            const onDisk=(await client.query("SELECT DISTINCT sha256,size_bytes FROM ("+query+") active WHERE payload IS NULL")).rows;
+            for(const file of onDisk) if(!await isIntact(file.sha256,files) || statSync(filePath(file.sha256,files)).size!==file.size_bytes) throw Error("Пошкоджене або відсутнє вкладення "+file.sha256);
             if((await client.query("SELECT to_regclass('studio_docs') AS t")).rows[0].t) {
                 stats.studio=(await client.query("SELECT count(*) n FROM studio_docs")).rows[0].n;
                 const files = await client.query("SELECT col,id,body->'size' AS size FROM studio_docs WHERE col LIKE 'projects/%/files'");

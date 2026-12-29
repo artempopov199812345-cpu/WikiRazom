@@ -73,7 +73,7 @@ npm run quickstart
 за бажанням, список просторів (без списку - усі простори). **Секрет показується один раз** у відповіді на створення
 або на `rotateSecret: true`; у списку його немає.
 
-**Події** - назви з журналу аудиту: `page.create`, `page.update`, `page.delete`, `page.verify`, `proposal.create`,
+**Події** - назви з журналу аудиту: `page.create`, `page.update`, `page.delete`, `page.undelete`, `page.verify`, `proposal.create`,
 `proposal.accept`, `proposal.reject`, `comment.add`, `attachment.upload`, `diagram.create`. Підписка - точна назва або
 категорія: `page.*`. Події з журналу, що сталися до створення вебхука, не доставляються.
 
@@ -138,11 +138,14 @@ export function verifyWikiRazomWebhook(headers, rawBody, secret, maxAgeSeconds =
 (версії за просторами, найчастіше змінювані сторінки), нові коментарі. Він охоплює всі простори, тож канали мають бути
 довіреними: у тексті є назви сторінок і імена власників.
 
+Канали й розклад задає адміністратор у налаштуваннях вікі, розділи «Сповіщення і дайджест» та «Пошта»; зміни діють одразу.
+Чого там не задано, береться зі змінних середовища:
+
 | Змінна | Призначення |
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Telegram `sendMessage`. Довгий текст ділиться на повідомлення до 4000 символів |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Пошта. `SMTP_SECURE`: `starttls` (типово для порту 587), `tls` (типово для 465) або `none` |
-| `DIGEST_TO` | Адреси отримувачів через кому. Без неї пошта вимкнена |
+| `DIGEST_TO` | Адреси отримувачів дайджесту через кому. Без неї дайджест поштою не йде |
 | `DIGEST_WEBHOOK_URL` | POST із JSON `{"text": "..."}` (формат Slack і Mattermost) |
 | `DIGEST_DAY` | День тижня: 1 - понеділок, 7 - неділя. Типово `1` |
 | `DIGEST_HOUR` | Година від 0 до 23 за локальним часом сервера. Типово `9` |
@@ -192,8 +195,11 @@ npm run restore -- --in /var/backups/wiki.dump --force    # поверх неп�
 
 Архів містить базу вікі (користувачі з хешами паролів, сесії, токени агентів, простори, сторінки з версіями
 `revisions`, пропозиції, коментарі, права, журнал аудиту) і дані студії схем. Схеми містяться у дампі PostgreSQL або у знімку `studio.db` для SQLite. Також до архіву потрапляють `webhooks.json`
-і вкладення `files/`. Для SQLite використовується `VACUUM INTO`. Перед копією PostgreSQL зупиніть вікі. Облікові записи Keycloak зберігаються окремо.
-Архів (формат v2) — це `tar.gz` з `manifest.json`, `db/…` і `studio/…`. Старі архіви (лише база) відновлюються як раніше.
+і вкладення студії `files/`, а також файли, прикріплені до сторінок ([docs/file-storage.md](docs/file-storage.md)). Для SQLite використовується `VACUUM INTO`. Перед копією PostgreSQL зупиніть вікі. Облікові записи Keycloak зберігаються окремо.
+Архів (формат v3) — це `tar.gz` з `manifest.json`, `db/…`, `files/…` і `studio/…`. Старі архіви відновлюються як раніше.
+Файли вікі відновлюються в `WIKI_FILES_DIR` (типово `./data/files`): додаються ті, яких там немає.
+Якщо якогось файлу бракує або він пошкоджений, команда завершується з помилкою, а архів отримує назву `….incomplete`: попередній
+бекап лишається на місці. Відновлення пропускає пошкоджені файли й називає їх кількість.
 
 - **PGlite** (без `DATABASE_URL`): архів `.tar.gz` з каталогу `PGLITE_DIR` (`PGlite.dumpDataDir`). Зупиніть сервер:
   скрипт сам відкриває каталог, а два процеси на одному каталозі PGlite не можна. Відновлення пише в `PGLITE_DIR`,
@@ -218,16 +224,29 @@ Round trip (бекап → відновлення в іншу базу → по�
 `SKIP_PG=1` вимикає весь PostgreSQL-блок.
 
 Docker: в образі `node` немає `pg_dump`, тому unified-архів `npm run backup` у контейнері не працює. Повний бекап Compose складається
-з двох частин (**не перевірено на цій машині**): дамп бази з контейнера postgres і вміст каталогу `/app/data` у томі `appdata`.
-Цей каталог містить дані студії (`studio/`: `studio.db`, вкладення в `studio/files/`, `webhooks.json`, копії в `studio/backups/`)
+з трьох частин: дамп бази з контейнера postgres, файли сторінок у томі `files` і вміст каталогу `/app/data` у томі `appdata`.
+Каталог `/app/data` містить дані студії (`studio/`: `studio.db`, вкладення в `studio/files/`, `webhooks.json`, копії в `studio/backups/`)
 і `settings.key`, ключ шифрування секретів налаштувань. Архів `npm run backup` ключ не містить, тож відновлена база без нього
 не розшифрує секрети з адмінки (SMTP, Telegram, ключі ШІ): їх доведеться ввести знову.
 
 ```bash
-docker compose stop server      # сервер не пише під час копіювання, знімок узгоджений
+docker compose stop server      # студія не пише під час копіювання, знімок узгоджений
 docker compose exec -T postgres pg_dump -U wikirazom -d wikirazom --format=custom > wiki.dump
 docker compose run --rm --no-deps -T server sh -c "tar -czf - -C /app/data ." > appdata.tar.gz
 docker compose start server
+# Файли сторінок: після бази, сервер уже може працювати. Щоразу копіюються лише нові.
+mkdir -p "$PWD/wiki-files"
+docker compose run --rm --no-deps -T --user root -v "$PWD/wiki-files:/backup" server cp -Ru /app/files/. /backup/
+```
+
+Теку `wiki-files` тримайте одну для всіх дампів: файли в ній не змінюються, тож вона підходить до кожного з них.
+Ім'я файлу є його SHA-256, тому копію легко перевірити. Команда друкує пошкоджені файли, наприклад після перерваного
+копіювання; видаліть їх і скопіюйте знову:
+
+```bash
+find wiki-files -type f -path '*/??/*' ! -name '*.tmp' | while read -r f; do
+  [ "$(sha256sum < "$f" | cut -c1-64)" = "$(basename "$f")" ] || echo "$f"
+done
 ```
 
 Відновлення (postgres має працювати; на новому сервері спершу `docker compose up -d postgres`):
@@ -236,6 +255,7 @@ docker compose start server
 docker compose stop server
 docker compose exec -T postgres pg_restore --clean --if-exists --no-owner --no-acl -U wikirazom -d wikirazom < wiki.dump
 docker compose run --rm --no-deps -T server sh -c "tar -xzf - -C /app/data" < appdata.tar.gz
+docker compose run --rm --no-deps -T --user root -v "$PWD/wiki-files:/backup:ro" server sh -c "cp -R /backup/. /app/files/ && chown -R app:app /app/files"
 docker compose start server
 ```
 
@@ -294,7 +314,8 @@ docker compose run --rm -e WIKIRAZOM_ADMIN_EMAIL -e WIKIRAZOM_ADMIN_NAME -e WIKI
 docker compose up -d server web
 ```
 
-- Сервіси: `postgres:17` з томом `pgdata` і healthcheck (`pg_isready`); `app` чекає на здорову базу, перезапускається
+- Томи `pgdata` (база), `files` (файли сторінок) і `appdata` (студія, ключ) створюються під час першого запуску.
+- Сервіси: `postgres:17` з healthcheck (`pg_isready`); `app` чекає на здорову базу, перезапускається
   (`restart: unless-stopped`). Сервер слухає `127.0.0.1:3000`.
 - Образ використовує `node:26-alpine`. Контейнер працює від
   непривілейованого користувача `app`. Docker перевіряє `/api/health/ready` (БД і ввімкнену Studio).
@@ -333,12 +354,12 @@ server {
 ## Обмеження (чесно)
 
 - Вкладення є й увімкнені за замовчуванням (`content.attachmentsEnabled`): файли завантажуються на сторінку (вкладка «Вкладення»
-  або `POST /api/pages/:id/attachments`), переглядаються і видаляються. Метадані зберігаються в `attachments`, а байти в `attachment_blobs`,
-  тож резервна копія містить і їх. Розмір одного файлу обмежує `content.maxUploadMb` (з бази, інакше змінна `MAX_UPLOAD_MB`,
+  або `POST /api/pages/:id/attachments`), переглядаються і видаляються. Метадані зберігаються в базі, а вміст на диску
+  ([docs/file-storage.md](docs/file-storage.md)). Розмір одного файлу обмежує `content.maxUploadMb` (з бази, інакше змінна `MAX_UPLOAD_MB`,
   інакше 20 МБ; від 1 до 200 МБ). Типи за замовчуванням: PNG, JPEG, GIF, WebP, PDF, TXT, CSV, DOCX, XLSX, PPTX, ZIP; вміст
-  перевіряється за сигнатурою файлу, SVG заборонено. Кожен файл читається в пам'ять цілком, тож одночасні великі завантаження
-  займають оперативну пам'ять. Видалення м'яке: байти лишаються в базі та резервних копіях, доки сторінку остаточно не видалено
-  (очищення кошика, `data.trashRetentionDays`).
+  перевіряється за сигнатурою файлу, SVG заборонено. Файл, який завантажують у вікі, читається в пам'ять цілком, тож
+  одночасні великі завантаження займають оперативну пам'ять; віддається він частинами. Файл видаленого вкладення зникає з диска
+  через 7 днів, а файли сторінки з кошика після його очищення (`data.trashRetentionDays`).
 - Немає імпорту з Confluence; є лише експорт простору в Markdown.
 - Немає спільного редагування в реальному часі: конфлікти вирішуються версіями (409) і злиттям пропозицій.
 - Для входу через Keycloak дивіться [налаштування OIDC та MFA](docs/release-check.md).

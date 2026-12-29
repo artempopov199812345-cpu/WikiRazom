@@ -2,7 +2,7 @@ import { registerIdentity } from "./identity.js";
 import { initializeTeam, needsSetup, setupOptions } from "../setup.js";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import { createSession, destroySession, forgetUser, hashPassword, markTourSeen, tourSeen, upgradePasswordHash, verifyPassword } from "../auth.js";
+import { WRONG_CREDENTIALS, createSession, destroySession, forgetUser, hashPassword, markTourSeen, tourSeen, upgradePasswordHash, verifyPassword } from "../auth.js";
 import type { Db } from "../db.js";
 import type { SettingsStore } from "../settings/index.js";
 import { AppError, forbidden, unauthorized } from "../types.js";
@@ -152,6 +152,7 @@ interface LoginRow {
 }
 
 const loginBody = z.object({ email: z.string().max(MAX_EMAIL_LENGTH), password: z.string() });
+const passwordBody = z.object({ currentPassword: z.string(), newPassword: z.string() });
 /** The web client sends only "seen: true": the tour is over for this person. */
 const tourBody = z.object({ seen: z.literal(true) });
 
@@ -167,7 +168,7 @@ async function findLoginUser(db: Db, email: string): Promise<LoginRow | undefine
 }
 
 export function registerAuthRoutes(app: FastifyInstance, ctx: RouteCtx, settings: SettingsStore, localSetup = false): void {
-    const { db } = ctx;
+    const { db, services } = ctx;
     registerIdentity(app, db, req => ({...sessionCookieAttrs(req,settings),maxAge:settings.get("security.sessionDays")*86400}));
     // The lock follows security.loginMaxFailures and security.loginLockMinutes, read on every attempt.
     const lockWindowMs = (): number => settings.get("security.loginLockMinutes") * 60_000;
@@ -194,26 +195,42 @@ export function registerAuthRoutes(app: FastifyInstance, ctx: RouteCtx, settings
         });
     }
 
-    app.post("/api/auth/login", { config: { public: true } }, async (req, reply) => {
-        if(process.env.WIKI_REQUIRE_MFA==="1") throw forbidden("Потрібен двофакторний вхід через Keycloak");
-        const body = parseWith(loginBody, req.body);
-        const email = body.email.trim().normalize("NFKC").toLowerCase();
+    /** The user an email and password belong to, or undefined. Every wrong password counts towards the lock of the email. */
+    const checkCredentials = async (reply: FastifyReply, email: string, password: string): Promise<LoginRow | undefined> => {
+        if (process.env.WIKI_REQUIRE_MFA === "1") throw forbidden("Потрібен двофакторний вхід через Keycloak");
         if (guard.isBlocked(email)) refuseLocked(reply, lockWindowMs());
         // Reserve this attempt synchronously, before any await: a burst of parallel requests then sees the budget
-        // being used up. A successful login clears the record below.
+        // being used up. A right password clears the record below.
         if (!guard.recordFailure(email)) refuseLocked(reply, lockWindowMs());
         const user = await findLoginUser(db, email);
-        const passwordOk = await verifyPassword(body.password, user?.password_hash ?? (await placeholderHash()));
-        if (!user || !passwordOk) throw unauthorized("Невірна пошта або пароль");
+        const passwordOk = await verifyPassword(password, user?.password_hash ?? (await placeholderHash()));
+        if (!user || !passwordOk) return undefined;
         if (user.disabled) throw forbidden("Обліковий запис вимкнено");
         guard.reset(email);
-        await upgradePasswordHash(db, user.id, body.password, user.password_hash);
-        const token = await createSession(db, user.id);
+        return user;
+    };
+
+    app.post("/api/auth/login", { config: { public: true } }, async (req, reply) => {
+        const body = parseWith(loginBody, req.body);
+        const user = await checkCredentials(reply, body.email.trim().normalize("NFKC").toLowerCase(), body.password);
+        if (!user) throw unauthorized(WRONG_CREDENTIALS);
+        const token = await createSession(db, user.id, false, await upgradePasswordHash(db, user.id, body.password, user.password_hash));
         await settings.ready;
         // Same length as the session row created above (security.sessionDays).
         const maxAge = settings.get("security.sessionDays") * 24 * 60 * 60;
         reply.setCookie(SESSION_COOKIE, token, { ...sessionCookieAttrs(req, settings), maxAge });
         return { id: user.id, name: user.name, email: user.email, isAdmin: user.is_admin, tourSeen: user.tour_seen };
+    });
+
+    app.post("/api/auth/password", async (req, reply) => {
+        const actor = actorOf(req);
+        if (actor.type !== "user") throw forbidden("Потрібен обліковий запис людини");
+        const body = parseWith(passwordBody, req.body);
+        const user = await checkCredentials(reply, actor.email, body.currentPassword);
+        // Not a 401: the web client takes that as the end of the session.
+        if (!user) throw forbidden("Невірний поточний пароль");
+        await services.changePassword(actor, { password: body.newPassword, verifiedHash: user.password_hash, keepSession: req.cookies[SESSION_COOKIE] });
+        return reply.code(204).send();
     });
 
     app.post("/api/auth/logout-all", async (req, reply) => {

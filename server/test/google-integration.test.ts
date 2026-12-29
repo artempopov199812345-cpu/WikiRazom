@@ -269,15 +269,15 @@ describe("google settings: live check", () => {
 
     it("reports a missing or malformed client ID, then a missing API key, then passes", async () => {
         await store.update(admin, { "google.clientId": null, "google.apiKey": null });
-        expect((await runCheck("google", store)).ok).toBe(false);
+        expect((await runCheck("google", store, "admin@google.test")).ok).toBe(false);
         await store.update(admin, { "google.clientId": "not-a-client-id" }).catch(() => undefined);
         // A malformed value is refused by the store, so the check still sees the empty field.
-        expect((await runCheck("google", store)).ok).toBe(false);
+        expect((await runCheck("google", store, "admin@google.test")).ok).toBe(false);
         await store.update(admin, { "google.clientId": "123456789-abc123def.apps.googleusercontent.com" });
-        const noKey = await runCheck("google", store);
+        const noKey = await runCheck("google", store, "admin@google.test");
         expect(noKey).toMatchObject({ ok: false, message: "Не вказано ключ API для браузера" });
         await store.update(admin, { "google.apiKey": "AIzaSyCheck" });
-        expect(await runCheck("google", store)).toMatchObject({ ok: true });
+        expect(await runCheck("google", store, "admin@google.test")).toMatchObject({ ok: true });
     });
 
     it("answers the admin check route, and refuses it to ordinary people", async () => {

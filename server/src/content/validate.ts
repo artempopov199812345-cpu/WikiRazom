@@ -21,7 +21,7 @@ export interface ContentWarning {
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const PAGE_LINK = /(^|[\s(<[])\/p\/([^\s)\]>"'#?]+)/g;
+const PAGE_LINK = /(^|[\s(<["])\/p\/([^\s)\]>"'#?]+)/g;
 const STUDIO_LINK = /\/studio\/#p-([^\s)\]>"']*)/g;
 const CALLOUT_LINE = /^ {0,3}>\s?\[!([A-Za-z]+)\]/;
 

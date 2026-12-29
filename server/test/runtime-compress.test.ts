@@ -1,4 +1,5 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createReadStream, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliDecompressSync, gunzipSync } from "node:zlib";
@@ -7,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hashPassword } from "../src/auth.js";
 import { type Db, newId, openDb } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import { ifNoneMatchHits, isCompressibleType, negotiateEncoding, weakEtag } from "../src/runtime/compress.js";
+import { encodeStream, ifNoneMatchHits, isCompressibleType, negotiateEncoding, weakEtag } from "../src/runtime/compress.js";
 import { precompressDir } from "../scripts/precompress.js";
 
 const ADMIN_EMAIL = "admin@runtime-compress.test";
@@ -179,6 +180,17 @@ describe("static assets", () => {
         const plain = await app.inject({ method: "GET", url: "/assets/app-1a2b3c4d.js" });
         expect(plain.headers["content-encoding"]).toBeUndefined();
         expect(plain.rawPayload.equals(original)).toBe(true);
+    });
+
+    it("closes the file when the download is cut off", async () => {
+        const file = join(webDir, "big.txt");
+        writeFileSync(file, "рядок ".repeat(100_000));
+        const source = createReadStream(file);
+        const encoded = encodeStream(source, "gzip");
+        await once(encoded, "readable");
+        encoded.destroy();
+        await new Promise((resolve) => source.once("close", resolve));
+        expect(source.destroyed).toBe(true);
     });
 
     it("does not compress ranged or already-compressed responses", async () => {

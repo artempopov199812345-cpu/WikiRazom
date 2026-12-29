@@ -1,7 +1,7 @@
 /*
- * Typed client for the five settings endpoints (docs/settings.md). Errors are ApiError, like the rest of the app.
+ * Typed client for the settings endpoints (docs/settings.md). Errors are ApiError, like the rest of the app.
  */
-import { ApiError, UNAUTHORIZED_EVENT } from "../api";
+import { ApiError, type MailStatus, UNAUTHORIZED_EVENT } from "../api";
 import type { AdminSettings, SettingsPatch, TestKind, TestResult } from "./types";
 
 async function call<T>(path: string, init: { method: string; body?: unknown }): Promise<T> {
@@ -45,6 +45,8 @@ export const settingsApi = {
     adminSettings: () => call<AdminSettings>("/admin/settings", { method: "GET" }),
     /** Saves changed values; returns the registry in the same shape as the GET. */
     saveAdminSettings: (values: SettingsPatch) => call<AdminSettings>("/admin/settings", { method: "PATCH", body: { values } }),
+    /** What keeps the wiki from mailing people (admin only). */
+    mailStatus: () => call<MailStatus>("/admin/settings/mail", { method: "GET" }),
     /** Live check of a channel with the saved configuration. Never echoes secrets. */
     testSetting: (kind: TestKind) => call<TestResult>(`/admin/settings/test/${kind}`, { method: "POST", body: {} }),
 };

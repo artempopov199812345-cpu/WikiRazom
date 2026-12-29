@@ -3,7 +3,10 @@ import { promisify } from "node:util";
 import type { Db } from "./db.js";
 import { newId } from "./db.js";
 import { settingsFor } from "./settings/store.js";
-import { type Actor, badRequest, isLevel, type Level, type TokenScope } from "./types.js";
+import { type Actor, badRequest, isLevel, type Level, type TokenScope, unauthorized } from "./types.js";
+
+/** One answer for an unknown email and a wrong password, so that a sign-in does not show which accounts exist. */
+export const WRONG_CREDENTIALS = "Невірна пошта або пароль";
 
 const scrypt = promisify(scryptCb) as (pw: string, salt: Buffer, len: number) => Promise<Buffer>;
 const pbkdf2 = promisify(pbkdf2Cb);
@@ -54,10 +57,17 @@ export async function verifyPassword(password: string, stored: string): Promise<
     return timingSafeEqual(key, expected);
 }
 
-/** After a sign-in proved the password: an imported hash is replaced by this server's own, unless it changed meanwhile. */
-export async function upgradePasswordHash(db: Db, userId: string, password: string, stored: string): Promise<void> {
-    if (!pkcs5s2(stored)) return;
-    await db.query("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2", [userId, stored, await hashPassword(password)]);
+/**
+ * After a sign-in proved the password: an imported hash is replaced by this server's own, unless it changed meanwhile.
+ * Returns the hash the password now belongs to.
+ */
+export async function upgradePasswordHash(db: Db, userId: string, password: string, stored: string): Promise<string> {
+    if (!pkcs5s2(stored)) return stored;
+    const upgraded = await hashPassword(password);
+    if (await db.one("UPDATE users SET password_hash = $3 WHERE id = $1 AND password_hash = $2 RETURNING id", [userId, stored, upgraded])) return upgraded;
+    // Another sign-in with this password may have upgraded it first; after a change of password nothing matches.
+    const current = await db.one<{ password_hash: string }>("SELECT password_hash FROM users WHERE id = $1", [userId]);
+    return current && (await verifyPassword(password, current.password_hash)) ? current.password_hash : stored;
 }
 
 export const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
@@ -191,13 +201,21 @@ export const sessionDaysOf = (db: Db): number => settingsFor(db).get("security.s
 /** Idle limit of a session in hours (security.sessionIdleHours); 0 turns the limit off. */
 export const sessionIdleHoursOf = (db: Db): number => settingsFor(db).get("security.sessionIdleHours");
 
-export async function createSession(db: Db, userId: string, mfa=false): Promise<string> {
+/**
+ * A new session. `passwordHash` is the hash a password sign-in was checked against: it must still be the user's. The row
+ * lock makes a change of password, or switching the account off, either come first and refuse the session here, or wait
+ * and end it with the others.
+ */
+export async function createSession(db: Db, userId: string, mfa=false, passwordHash: string | null = null): Promise<string> {
     const token = (mfa?"mfa.":"")+randomBytes(32).toString("base64url");
-    await db.query(
+    const created = await db.one(
         `INSERT INTO sessions (token_hash, user_id, expires_at, last_seen_at)
-         VALUES ($1, $2, now() + $3::int * interval '1 day', now())`,
-        [sha256(token), userId, sessionDaysOf(db)],
+         SELECT $1, id, now() + $3::int * interval '1 day', now() FROM users
+         WHERE id = $2 AND NOT disabled AND ($4::text IS NULL OR password_hash = $4) FOR SHARE
+         RETURNING user_id`,
+        [sha256(token), userId, sessionDaysOf(db), passwordHash],
     );
+    if (!created) throw unauthorized(WRONG_CREDENTIALS);
     return token;
 }
 
@@ -228,9 +246,9 @@ async function touchSession(db: Db, hash: string): Promise<void> {
 
 /**
  * Resolves a session cookie to its user, or null when it is unknown, expired, idle beyond security.sessionIdleHours,
- * or the user is disabled.
+ * or the user is disabled. `active` is false for a request the page sends by itself: it does not extend the idle limit.
  */
-export async function userFromSession(db: Db, token: string | undefined): Promise<Actor | null> {
+export async function userFromSession(db: Db, token: string | undefined, active = true): Promise<Actor | null> {
     if (!token || (process.env.WIKI_REQUIRE_MFA==="1" && !token.startsWith("mfa."))) return null;
     const hash = sha256(token);
     const cache = db.inTx ? undefined : cachesOf(db).sessions;
@@ -248,8 +266,10 @@ export async function userFromSession(db: Db, token: string | undefined): Promis
         cache?.delete(hash);
         return null;
     }
-    if (idleHours > 0) await touchSession(db, hash);
     const actor: Actor = { type: "user", id: row.id, name: row.name, email: row.email, isAdmin: row.is_admin };
+    // Not cached either: the person's own request right after it must still be recorded.
+    if (!active) return actor;
+    if (idleHours > 0) await touchSession(db, hash);
     cache?.set(hash, actor, Math.min(Date.now() + AUTH_RECHECK_MS, Number(row.expires_ms)));
     return actor;
 }

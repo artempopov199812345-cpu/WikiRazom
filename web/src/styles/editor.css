@@ -290,6 +290,12 @@ body.editor-focus-mode .page-layout.has-rail {
     text-decoration-color: currentColor;
 }
 
+.page-body .bn-editor a[href^="/u/"] {
+    text-decoration: none;
+    font-weight: 500;
+    cursor: default;
+}
+
 .page-body .bn-editor code {
     font-family: var(--mantine-font-family-monospace);
     font-size: 0.86em;
@@ -496,8 +502,16 @@ body.editor-focus-mode .page-layout.has-rail {
     border-bottom: 0;
 }
 
-.page-body .bn-editor [data-content-type="table"] th {
+.page-body .bn-editor [data-content-type="table"] th:not([data-background-color]) {
     background: var(--app-surface-sunken);
+}
+
+/* A merged cell draws its left line itself: the last cell of a row beside it has no right border. */
+.page-body .bn-editor [data-content-type="table"] :is(td, th)[rowspan]:not([rowspan="1"]) {
+    box-shadow: -1px 0 0 var(--app-border);
+}
+
+.page-body .bn-editor [data-content-type="table"] th {
     font-size: calc(12.5px * var(--app-article-font-scale, 1));
     font-weight: 600;
     color: var(--app-text-muted);
@@ -513,8 +527,8 @@ body.editor-focus-mode .page-layout.has-rail {
     padding: 0 !important;
 }
 
-/* Read mode: a hovered row lifts one step; the table is not editable there. */
-.page-body .editor-root.is-reading .bn-editor [data-content-type="table"] tbody tr:hover > * {
+/* Read mode: a hovered row lifts one step; the table is not editable there. A filled cell keeps its colour. */
+.page-body .editor-root.is-reading .bn-editor [data-content-type="table"] tbody tr:hover > :not([data-background-color]) {
     background: var(--app-hover);
 }
 

@@ -3,6 +3,7 @@ import { api, ApiError, UNAUTHORIZED_EVENT, type Me } from "../api";
 import { resetFavorites } from "../discovery";
 import { purgeUnownedDrafts } from "../editor/drafts";
 import { clearPreviewCache } from "../editor/readmode/previewCache";
+import { resetUnread } from "../notices";
 
 interface AuthValue {
     /** null while the boot request is running or when nobody is signed in. */
@@ -15,13 +16,14 @@ interface AuthValue {
 const AuthContext = createContext<AuthValue | null>(null);
 
 /**
- * The module-level caches (hover previews, the favourites list) hold what the signed-in account could read. They are
+ * The module-level caches (hover previews, the favourites list, the unread count) hold what the signed-in account could read. They are
  * cleared whenever the signed-in user changes, so the next account in this tab never sees them. Drafts need no clearing:
  * they are keyed by account.
  */
 function clearAccountCaches(): void {
     clearPreviewCache();
     resetFavorites();
+    resetUnread();
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

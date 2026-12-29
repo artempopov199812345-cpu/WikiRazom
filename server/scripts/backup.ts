@@ -6,6 +6,7 @@
  */
 import { existsSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { filesDir } from "../src/files.js";
 import { backup, defaultBackupPath, describeTarget, formatBytes, resolveStudioDir, resolveTarget } from "./backup-lib.js";
 
 const USAGE = `Використання: npm run backup -w server -- [--out <файл>]
@@ -30,13 +31,21 @@ async function main(): Promise<void> {
     console.log(`Джерело: ${describeTarget(target)}`);
     const studioDir = resolveStudioDir();
     console.log(`Студія схем: ${studioDir}`);
-    const result = await backup({ target, out, pgBin: process.env.PG_BIN, studioDir });
+    const files = filesDir();
+    console.log(`Файли вікі: ${files}`);
+    const result = await backup({ target, out, pgBin: process.env.PG_BIN, studioDir, filesDir: files });
+    if (result.files.missing + result.files.damaged > 0) {
+        console.error(`У теці ${files} бракує файлів, які є в базі: ${result.files.missing}, пошкоджено: ${result.files.damaged}. Неповний архів збережено окремо: ${result.path}. Перевірте WIKI_FILES_DIR.`);
+        process.exitCode = 1;
+        return;
+    }
     if(target.kind==="postgres" && process.env.WIKI_VERIFY_BACKUP!=="0"){
         const {verifyRestore}=await import("./verify-restore.js");
         await verifyRestore(result.path);
     }
     console.log(`Бекап створено: ${result.path}`);
     console.log(`Розмір: ${formatBytes(result.bytes)} (${result.format}, архів ${result.archive})`);
+    console.log(`Файлів вікі: ${result.files.count}`);
     if (result.studio.included) console.log(`Студія схем: включено, вкладень: ${result.studio.files}`);
     else if (process.env.DATABASE_URL) console.log("Таблиці Studio входять у дамп PostgreSQL. Окремих файлів немає.");
     else console.log("Студія схем: даних немає, у бекап не включено");

@@ -26,6 +26,7 @@ const line = z.discriminatedUnion("kind", [
     }),
     z.object({ kind: z.literal("member"), group: z.string(), username: z.string() }),
     z.object({ kind: z.literal("favourite"), username: z.string(), pageId: z.string() }),
+    z.object({ kind: z.literal("watch"), username: z.string(), pageId: z.string().nullable(), space: z.string().nullable() }),
     z.object({ kind: z.literal("signature"), value: z.string() }),
     z.object({ kind: z.literal("permission"), space: z.string().nullable(), type: z.string(), group: z.string().nullable(), username: z.string().nullable() }),
 ]);
@@ -70,6 +71,8 @@ export class ConfluenceDirectory {
     private readonly permissions: PermissionLine[] = [];
     /** Pages people marked as favourite in Confluence. */
     readonly favourites: { username: string; pageId: string }[] = [];
+    /** Pages and whole spaces people watch in Confluence. */
+    readonly watches: { username: string; pageId: string | null; space: string | null }[] = [];
     /** Signature blocks of the Digital Signature app; records it cannot read are counted, not kept. */
     readonly signatures: SignatureBlock[] = [];
     unreadableSignatures = 0;
@@ -88,6 +91,7 @@ export class ConfluenceDirectory {
             if (item.kind === "user") users.push(item);
             else if (item.kind === "permission") this.permissions.push(item);
             else if (item.kind === "favourite") this.favourites.push(item);
+            else if (item.kind === "watch") this.watches.push(item);
             else if (item.kind === "signature") this.addSignature(item.value);
             else {
                 const group = this.groupMembers.get(item.group.toLowerCase()) ?? { name: item.group, usernames: [] };

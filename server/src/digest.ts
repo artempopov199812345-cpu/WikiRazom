@@ -9,7 +9,9 @@
 import type { Db } from "./db.js";
 import { postBody } from "./outbound.js";
 import { getSetting, setSetting } from "./settings.js";
-import { isPlainAddress, sendMail, type SmtpConfig, type SmtpSecurity } from "./smtp.js";
+import { envValueOf, type FieldDef, FIELDS, type SettingsStore, WEEKDAY_NAMES } from "./settings/index.js";
+import { smtpSettings } from "./settings/smtp.js";
+import { sendMail, type SmtpConfig } from "./smtp.js";
 import { badRequest, forbidden, type Actor } from "./types.js";
 
 type DbDate = Date | string;
@@ -29,7 +31,12 @@ export interface DigestSchedule {
     day: number;
     /** Local hour 0..23. A digest missed because the server was down is sent later the same day. */
     hour: number;
+    minute?: number;
 }
+
+/** A value, or a function that is asked at every use, so that a changed setting applies without a restart. */
+type Live<T extends object> = T | (() => T);
+const current = <T extends object>(value: Live<T>): T => (typeof value === "function" ? value() : value);
 
 export interface DigestContent {
     title: string;
@@ -66,80 +73,44 @@ const assertAdmin = (a: Actor): void => {
 };
 
 // ---------------------------------------------------------------------------
-// Configuration from the environment
+// Configuration: the settings (docs/settings.md), which take what is not set there from the environment
 // ---------------------------------------------------------------------------
 
-const splitList = (v: string | undefined): string[] =>
-    (v ?? "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-
-function intFrom(raw: string, name: string, min: number, max: number): number {
-    const n = Number(raw);
-    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${name} має бути цілим числом від ${min} до ${max}`);
-    return n;
-}
-
-function parseSecure(raw: string | undefined): SmtpSecurity | undefined {
-    if (!raw?.trim()) return undefined;
-    const v = raw.trim().toLowerCase();
-    if (v === "starttls" || v === "tls" || v === "none") return v;
-    throw new Error("SMTP_SECURE: допустимі значення starttls, tls або none");
-}
-
 /**
- * Reads the digest settings. A half-filled channel (token without chat id, DIGEST_TO without SMTP_HOST) is an error,
- * so it is reported at startup instead of silently sending nothing.
+ * Stops the start on variables that the settings would ignore as unusable (settings/store.ts), or that leave a channel
+ * half-filled, so that it is not silence on Monday. The mail server matters here only when the digest is mailed.
  */
-export function digestFromEnv(env: NodeJS.ProcessEnv): { config: DigestConfig; schedule: DigestSchedule } {
-    const config: DigestConfig = {};
-    const token = env.TELEGRAM_BOT_TOKEN?.trim();
-    const chatId = env.TELEGRAM_CHAT_ID?.trim();
-    if (token || chatId) {
-        if (!token || !chatId) throw new Error("Для Telegram задайте обидві змінні: TELEGRAM_BOT_TOKEN і TELEGRAM_CHAT_ID");
-        config.telegram = { token, chatId };
+export function checkDigestEnv(env: NodeJS.ProcessEnv): void {
+    if (!env.TELEGRAM_BOT_TOKEN?.trim() !== !env.TELEGRAM_CHAT_ID?.trim()) {
+        throw new Error("Для Telegram задайте обидві змінні: TELEGRAM_BOT_TOKEN і TELEGRAM_CHAT_ID");
     }
-
-    // Comma-joined list: each address becomes its own recipient (its own RCPT TO). A malformed one stops the start.
-    const listed = splitList(env.DIGEST_TO);
-    const badAddress = listed.find((a) => !isPlainAddress(a));
-    if (badAddress !== undefined) throw new Error(`DIGEST_TO: некоректна адреса «${badAddress}» (адреси розділяються комами)`);
-    const to = [...new Set(listed)];
-    if (to.length > 0) {
-        if (!env.SMTP_HOST?.trim()) throw new Error("Для пошти дайджесту потрібна змінна SMTP_HOST");
-        const port = env.SMTP_PORT?.trim() ? intFrom(env.SMTP_PORT.trim(), "SMTP_PORT", 1, 65535) : undefined;
-        const secure = parseSecure(env.SMTP_SECURE) ?? (port === 465 ? "tls" : "starttls");
-        const from = env.SMTP_FROM?.trim() || env.SMTP_USER?.trim();
-        if (!from) throw new Error("Задайте SMTP_FROM (або SMTP_USER) для листів дайджесту");
-        config.email = {
-            to,
-            smtp: { host: env.SMTP_HOST.trim(), port, secure, user: env.SMTP_USER?.trim() || undefined, pass: env.SMTP_PASS, from },
-        };
+    const isMailed = !!env.DIGEST_TO?.trim();
+    if (isMailed && !env.SMTP_HOST?.trim()) throw new Error("Для пошти дайджесту потрібна змінна SMTP_HOST");
+    if (isMailed && !env.SMTP_FROM?.trim() && !env.SMTP_USER?.trim()) throw new Error("Задайте SMTP_FROM (або SMTP_USER) для листів дайджесту");
+    for (const field of FIELDS as readonly FieldDef[]) {
+        const raw = field.env && env[field.env];
+        if (!raw?.trim() || !field.key.startsWith("digest.") || (field.section === "mail" && !isMailed)) continue;
+        if (!envValueOf(field, raw).ok) throw new Error(`${field.env}: некоректне значення. ${field.help}`);
     }
+}
 
-    const hook = env.DIGEST_WEBHOOK_URL?.trim();
-    if (hook) {
-        let url: URL;
-        try {
-            url = new URL(hook);
-        } catch {
-            throw new Error("DIGEST_WEBHOOK_URL: некоректна адреса");
-        }
-        if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("DIGEST_WEBHOOK_URL має бути http(s)://");
-        // Refused, not stripped: a silently dropped password would make the channel fail with a confusing 401 later.
-        if (url.username || url.password) {
-            throw new Error("DIGEST_WEBHOOK_URL не повинен містити логін і пароль (user:password@); прибрийте їх з адреси");
-        }
-        config.webhookUrl = url.toString();
-    }
-    config.allowPrivateWebhook = env.WEBHOOK_ALLOW_PRIVATE === "1";
+/** The channels the settings give now; one that is only half filled in is left out. */
+export function digestConfig(settings: SettingsStore): DigestConfig {
+    const config: DigestConfig = { allowPrivateWebhook: settings.env.WEBHOOK_ALLOW_PRIVATE === "1" };
+    if (!settings.get("digest.enabled")) return config;
+    const token = settings.get("digest.telegramBotToken")?.trim();
+    const chatId = settings.get("digest.telegramChatId").trim();
+    if (token && chatId) config.telegram = { token, chatId };
+    const smtp = smtpSettings(settings);
+    const to = [...new Set(settings.get("digest.smtpTo"))];
+    if (smtp?.from && to.length > 0) config.email = { smtp, to };
+    config.webhookUrl = settings.get("digest.webhookUrl").trim() || undefined;
+    return config;
+}
 
-    const schedule: DigestSchedule = {
-        day: intFrom(env.DIGEST_DAY?.trim() || "1", "DIGEST_DAY", 1, 7),
-        hour: intFrom(env.DIGEST_HOUR?.trim() || "9", "DIGEST_HOUR", 0, 23),
-    };
-    return { config, schedule };
+export function digestSchedule(settings: SettingsStore): DigestSchedule {
+    const [hour, minute] = settings.get("digest.time").split(":").map(Number);
+    return { day: WEEKDAY_NAMES.indexOf(settings.get("digest.weekday")) + 1, hour, minute };
 }
 
 // ---------------------------------------------------------------------------
@@ -406,7 +377,7 @@ async function sendTelegram(cfg: { token: string; chatId: string; apiBase?: stri
 export class Digest {
     constructor(
         private readonly db: Db,
-        private readonly config: DigestConfig = {},
+        private readonly config: Live<DigestConfig> = {},
         private readonly clock: () => Date = () => new Date(),
     ) {}
 
@@ -414,11 +385,11 @@ export class Digest {
         return this.clock();
     }
 
-    channels(): DigestChannel[] {
+    channels(config = current(this.config)): DigestChannel[] {
         const out: DigestChannel[] = [];
-        if (this.config.telegram) out.push("telegram");
-        if (this.config.email) out.push("email");
-        if (this.config.webhookUrl) out.push("webhook");
+        if (config.telegram) out.push("telegram");
+        if (config.email) out.push("email");
+        if (config.webhookUrl) out.push("webhook");
         return out;
     }
 
@@ -434,7 +405,7 @@ export class Digest {
     async send(a: Actor): Promise<DigestSendResult> {
         assertAdmin(a);
         if (this.channels().length === 0) {
-            throw badRequest("Не налаштовано жодного каналу дайджесту (TELEGRAM_*, SMTP_* з DIGEST_TO або DIGEST_WEBHOOK_URL)");
+            throw badRequest("Дайджест вимкнено або не налаштовано жодного його каналу: Telegram, пошту чи вебхук");
         }
         return this.dispatch(this.clock(), "manual");
     }
@@ -444,10 +415,11 @@ export class Digest {
      * so a crash in the middle never leads to a repeat for the same week.
      */
     async dispatch(now: Date, trigger: "manual" | "schedule", previous?: DigestState): Promise<DigestSendResult> {
+        const config = current(this.config);
         const content = await buildDigest(this.db, now);
         await setSetting(this.db, STATE_KEY, { week: content.week, startedAt: now.toISOString(), trigger, results: null });
         const results: ChannelResult[] = [];
-        for (const channel of this.channels()) {
+        for (const channel of this.channels(config)) {
             if (previous) {
                 const result = previous.results?.find(item => item.channel === channel);
                 if (!result) continue;
@@ -457,7 +429,7 @@ export class Digest {
                 }
             }
             try {
-                await this.sendTo(channel, content);
+                await this.sendTo(channel, content, config);
                 results.push({ channel, ok: true, error: null });
             } catch (err) {
                 results.push({ channel, ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -468,21 +440,21 @@ export class Digest {
         return out;
     }
 
-    private async sendTo(channel: DigestChannel, content: DigestContent): Promise<void> {
-        const timeoutMs = this.config.timeoutMs ?? 20_000;
-        if (channel === "telegram" && this.config.telegram) {
-            return sendTelegram(this.config.telegram, content.text, timeoutMs);
+    private async sendTo(channel: DigestChannel, content: DigestContent, config: DigestConfig): Promise<void> {
+        const timeoutMs = config.timeoutMs ?? 20_000;
+        if (channel === "telegram" && config.telegram) {
+            return sendTelegram(config.telegram, content.text, timeoutMs);
         }
-        if (channel === "email" && this.config.email) {
-            await sendMail(this.config.email.smtp, { to: this.config.email.to, subject: content.title, text: content.text });
+        if (channel === "email" && config.email) {
+            await sendMail(config.email.smtp, { to: config.email.to, subject: content.title, text: content.text });
             return;
         }
-        if (channel === "webhook" && this.config.webhookUrl) {
+        if (channel === "webhook" && config.webhookUrl) {
             const res = await postBody(
-                this.config.webhookUrl,
+                config.webhookUrl,
                 { "content-type": "application/json", "user-agent": "wikirazom-digest/1" },
                 JSON.stringify({ text: content.text }),
-                { allowPrivate: this.config.allowPrivateWebhook ?? false, timeoutMs },
+                { allowPrivate: config.allowPrivateWebhook ?? false, timeoutMs },
             );
             if (!res.ok) throw new Error(res.error ?? "помилка вебхука");
             return;
@@ -492,7 +464,7 @@ export class Digest {
 }
 
 /**
- * Sends the digest once per ISO week, on the configured day from the configured hour. Checked once a minute.
+ * Sends the digest once per ISO week, on the configured day from the configured time. Checked once a minute.
  * Runs in one process, like the webhook dispatcher.
  */
 export class DigestScheduler {
@@ -502,7 +474,7 @@ export class DigestScheduler {
     constructor(
         private readonly db: Db,
         private readonly digest: Digest,
-        private readonly schedule: DigestSchedule,
+        private readonly schedule: Live<DigestSchedule>,
         private readonly onError: (err: unknown) => void = (err) => console.error("[digest]", err),
     ) {}
 
@@ -520,7 +492,8 @@ export class DigestScheduler {
     /** Returns true when a digest was sent by this call. */
     async tick(now: Date = this.digest.now()): Promise<boolean> {
         if (this.busy || this.digest.channels().length === 0) return false;
-        if (isoDay(now) !== this.schedule.day || now.getHours() < this.schedule.hour) return false;
+        const { day, hour, minute = 0 } = current(this.schedule);
+        if (isoDay(now) !== day || now.getHours() * 60 + now.getMinutes() < hour * 60 + minute) return false;
         const week = isoWeekKey(now);
         this.busy = true;
         try {

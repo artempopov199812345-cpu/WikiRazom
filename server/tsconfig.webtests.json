@@ -16,6 +16,8 @@
   },
   "include": [
     "test/ai.test.ts",
+    "test/editor-colours-and-tables.test.ts",
+    "test/editor-images.test.ts",
     "test/editor-markdown.test.ts",
     "test/editor-paste.test.ts",
     "test/editor-roundtrip.test.ts",
@@ -65,10 +67,13 @@
     "test/web-breadcrumbs-render.test.ts",
     "test/web-comment-locate.test.ts",
     "test/web-comment-panel.test.ts",
+    "test/web-comment-threads.test.ts",
+    "test/web-internal-links.test.ts",
     "test/web-comment-markers.test.ts",
     "test/web-comment-nested.test.ts",
     "test/web-comment-selection.test.ts",
     "test/web-acknowledgement-bar.test.ts",
+    "test/web-notices.test.ts",
     "test/web-feedback-bar.test.ts",
     "test/web-kpi-spec.test.ts",
     "test/web-login-redirect.test.ts",
@@ -97,6 +102,13 @@
     "test/web-csv-export.test.ts",
     "test/web-kpi-view.test.ts",
     "test/web-focus-mode.test.ts",
-    "test/web-kpi-block.test.ts"
+    "test/web-kpi-block.test.ts",
+    "test/web-change-password.test.ts",
+    "test/web-trash-modal.test.ts",
+    "test/web-page-templates.test.ts",
+    "test/web-copy-page-modal.test.ts",
+    "test/web-color-menu.test.ts",
+    "test/web-merged-cells.test.ts",
+    "test/web-word-export.test.ts"
   ]
 }

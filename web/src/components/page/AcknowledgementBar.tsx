@@ -1,10 +1,10 @@
 import { useEffect, useId, useState } from "react";
 import { Badge, Button, Group, Modal, MultiSelect, Skeleton, Stack, Table, Text, TextInput } from "@mantine/core";
-import { IconCircleCheck, IconDownload, IconListCheck, IconSettings } from "@tabler/icons-react";
+import { IconBellRinging, IconCircleCheck, IconDownload, IconListCheck, IconSettings } from "@tabler/icons-react";
 import { api, type AcknowledgementDto, type AcknowledgementMarkDto, type AcknowledgementPersonDto, type AudienceRefDto } from "../../api";
 import { formatDate, formatDateTime } from "../../format";
 import { useAsync } from "../../hooks";
-import { notifyError } from "../../notify";
+import { notifyError, notifySuccess, notifyWarning } from "../../notify";
 import { useText } from "../../settings/SettingsProvider";
 import { buildCsv, csvFileName, downloadCsv, localDayStamp } from "../table/csv";
 
@@ -20,12 +20,12 @@ export function openAcknowledgementSetup(pageId: string): void {
 /**
  * Acknowledgement under an article: the reader confirms once with "Ознайомлений", at the version on screen, and sees when
  * they did. The people who look after the page also see how many of those asked have acknowledged, the report with its
- * CSV, and the settings. Nothing is shown while the state cannot be loaded or the page does not ask, unless the settings
- * are open.
+ * CSV, the settings and a reminder to those who have not. Nothing is shown while the state cannot be loaded or the page does not ask, unless the settings
+ * are open. The state is asked for again when `loaded`, the page as it was loaded last, changes.
  */
-export function AcknowledgementBar({ pageId, version }: { pageId: string; version: number }) {
+export function AcknowledgementBar({ pageId, version, loaded }: { pageId: string; version: number; loaded?: unknown }) {
     const ui = useText();
-    const state = useAsync(() => api.pageAcknowledgement(pageId), [pageId]);
+    const state = useAsync(() => api.pageAcknowledgement(pageId), [pageId, loaded]);
     const [busy, setBusy] = useState(false);
     const [dialog, setDialog] = useState<"report" | "setup" | null>(null);
     const titleId = useId();
@@ -49,6 +49,19 @@ export function AcknowledgementBar({ pageId, version }: { pageId: string; versio
             state.setData(await api.acknowledge(pageId, version));
         } catch (error) {
             notifyError(error, ui("Не вдалося підтвердити ознайомлення", "Could not confirm"));
+        } finally {
+            setBusy(false);
+        }
+    };
+
+    const remind = async () => {
+        setBusy(true);
+        try {
+            const reminded = await api.remindToAcknowledge(pageId);
+            if (reminded > 0) notifySuccess(ui(`Нагадування отримали: ${reminded}`, `Reminded: ${reminded}`), ui("Нагадано", "Reminder sent"));
+            else notifyWarning(ui("Усіх, хто ще не ознайомився, вже питали протягом останньої години.", "Everyone who has not acknowledged was asked within the last hour."), ui("Нагадувати ще рано", "Too early to remind"));
+        } catch (error) {
+            notifyError(error, ui("Не вдалося нагадати", "Could not send the reminder"));
         } finally {
             setBusy(false);
         }
@@ -83,6 +96,11 @@ export function AcknowledgementBar({ pageId, version }: { pageId: string; versio
                 )}
                 {report && (
                     <>
+                        {acknowledged(asked) < asked.length && (
+                            <Button variant="subtle" color="gray" size="xs" leftSection={<IconBellRinging size={15} />} disabled={busy} onClick={() => void remind()}>
+                                {ui("Нагадати", "Remind")}
+                            </Button>
+                        )}
                         <Button variant="subtle" color="gray" size="xs" leftSection={<IconListCheck size={15} />} onClick={() => setDialog("report")}>
                             {ui("Звіт", "Report")}
                         </Button>

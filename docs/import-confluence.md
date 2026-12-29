@@ -95,14 +95,15 @@ jsdom) and turned into Markdown, then passed through `normalizeMarkdown` so the 
 |---|---|
 | `h1`–`h6`, `p`, `strong`/`em`/`code`/`s`, `ul`/`ol`/`li`, `blockquote`, `hr`, `br` | Same constructs. `h1` becomes `##`: the page title is the top heading |
 | `pre`, `code` and `noformat` macros (CDATA body, `language` parameter) | Fenced code block |
-| `table` | GFM table. Header row from `th` or from the first row. Cells with `colspan`/`rowspan`, nested tables or block content are flattened; the page gets a warning |
-| `ac:image` | Image, always a block of its own, as the editor keeps no image inside text: a paragraph, emphasis or link around it is split, and it follows a list item. An image in a heading, a table cell or a quote follows that block (a cell keeps a link to the file in its place); the page gets an `image-moved` warning |
+| `table` | GFM table, its first row the header; a cell is one line. With `colspan`/`rowspan` or a cell fill it becomes an [HTML table](colours-and-merged-cells.md) that keeps the merged cells, the fills and the line breaks. Lists, nested tables and other blocks in a cell become lines of text; the page gets a `table-flattened` warning |
+| `color` and `background-color` of a `style` | [Coloured text](colours-and-merged-cells.md) in the nearest colour of the wiki's palette. Shades that are nearly black, white or grey, which pasting leaves on ordinary text, are dropped |
+| `ac:image` | Image, always a block of its own, as the editor keeps no image inside text: a paragraph, emphasis or link around it is split, and it follows a list item. An image in a heading, a checklist, a table cell or a quote follows that block (a cell keeps a link to the file in its place); the page gets an `image-moved` warning |
 | `ac:task-list` | `- [ ]` / `- [x]` checklist |
 | `ac:link` + `ri:page` | `[title](/p/<id>)` when the target is imported; otherwise a link to the original Confluence URL and a warning |
 | `ac:link` + `ri:attachment` | `[file](/api/attachments/<id>)` |
-| `ac:link` + `ri:user` | The user's display name as text |
+| `ac:link` + `ri:user` | A mention of the person; without an account in the wiki, their display name as text |
 | `ac:link` + `ri:url`, `a href` | `[text](url)` |
-| `ac:image` + `ri:attachment` / `ri:url` | `![alt](/api/attachments/<id>)` / `![alt](url)` |
+| `ac:image` + `ri:attachment` / `ri:url` | `![alt](/api/attachments/<id>)` / `![alt](url)`; one that was resized keeps its width as [`<img … width>`](image-size.md). Confluence often stores a height alone: the width then follows from the pixel size of the file, and stays unset when the file is not in the wiki |
 | `ac:emoticon` | Emoji |
 | `ac:inline-comment-marker` | Its text |
 
@@ -118,7 +119,8 @@ Macros (`ac:structured-macro`), through a registry so a team can add converters 
 | `view-file`, `viewpdf`, `viewdoc`, `viewxls`, `viewppt`, `multimedia` | Link to the attachment |
 | `widget` (embedded video or page) | Link to its address |
 | `attachments` | List of links to the page's attachments |
-| `status` | `**TEXT**` |
+| `lref-gdrive-file` (Google Drive for Confluence) | Link to the file in Google Drive, which read mode shows as a card (see [google.md](google.md)) |
+| `status` | `**TEXT**` on a background of the `colour` parameter |
 | `excerpt` | Its body |
 | `include`, `excerpt-include` | Link to the included page |
 | `jira` | Link to the issue |
@@ -219,6 +221,10 @@ SELECT JSON_OBJECT('kind', 'favourite', 'username', m.username, 'pageId', CAST(c
   FROM CONTENT_LABEL cl JOIN LABEL l ON l.LABELID = cl.LABELID JOIN user_mapping m ON m.user_key = cl.OWNER
  WHERE l.NAMESPACE = 'my' AND l.NAME = 'favourite' AND cl.CONTENTID IS NOT NULL
 UNION ALL
+SELECT JSON_OBJECT('kind', 'watch', 'username', m.username, 'pageId', CAST(n.CONTENTID AS CHAR), 'space', s.SPACEKEY)
+  FROM NOTIFICATIONS n JOIN user_mapping m ON m.user_key = n.USERNAME LEFT JOIN SPACES s ON s.SPACEID = n.SPACEID
+ WHERE n.SPACEID IS NULL OR COALESCE(n.CONTENTTYPE, 'page') = 'page' -- a watch on the blog alone is left out
+UNION ALL
 -- Digital Signature app: one record per signature block, kept by Confluence in Bandana.
 SELECT JSON_OBJECT('kind', 'signature', 'value', b.BANDANAVALUE)
   FROM BANDANA b WHERE b.BANDANACONTEXT = '_GLOBAL' AND b.BANDANAKEY LIKE 'signature.%';
@@ -237,6 +243,7 @@ What the import does with it, before any page:
 | A group with members | A group with the same members (an all-users group is the built-in "everyone") |
 | Space permissions | Read from the file instead of JSON-RPC, so no space admin account is needed |
 | User name or key in a restriction or space permission | Matched to its email through the file |
+| A watch on a page or a space, the automatic ones included | The person follows the page, or the new pages of the space ([notifications.md](notifications.md)). Accounts disabled in the wiki are left out, and someone who stopped following in the wiki stays so |
 | A page marked as favourite | The person's own favourite in the wiki, once they can read the page (a space without grants is for admins only) |
 
 An account that is already in the wiki keeps its password; it becomes an administrator when the person was one in
@@ -338,14 +345,13 @@ counted as `signature-unreadable`, and so is one with a signing time the import 
 
 Every comment of a live page is read on each run (a new comment does not change the page's version) and the ones not
 imported before are added, oldest first, by their authors and at their times (`attribution.ts`), resolved when they were
-resolved in Confluence. An inline comment is anchored on the text it was made on. The wiki has no threads: a reply follows
-the comments before it, on the same text as the comment it answers. A comment whose author has no account is written by
+resolved in Confluence. An inline comment is anchored on the text it was made on. A reply joins
+the thread of the comment it answers, one imported before the wiki had threads included. A comment whose author has no account is written by
 the admin with "Author in Confluence: name" at the top. A comment the wiki refuses (comments switched off, say) is
 reported as `comment-skipped` and tried again next run; a comment changed or deleted in Confluence after its import is
-left as it is. Mapping kind `comment`.
+left as it is, and one deleted in the wiki is not added again. Mapping kind `comment`.
 
-Not imported, by decision: page history (Confluence keeps it, and each page links to its original), likes, watches (with
-subscriptions, later), drafts, blog posts, personal spaces, templates, profile pictures.
+Not imported, by decision: page history (Confluence keeps it, and each page links to its original), likes, drafts, blog posts, personal spaces, templates, profile pictures.
 
 ## Repeat runs
 
@@ -388,8 +394,8 @@ than the import put it: the table keeps no Confluence parent to tell a local mov
 
 Attachments are recorded with their Confluence version. A new file version does not change the page version in Confluence,
 so every run lists the files of every imported page (one request per page): a new or changed file makes the page an update
-(or a conflict). The old file is removed once the page is rewritten and no live page links to it any more; a page in
-conflict keeps it. A file the wiki refused (type, size, antivirus) is remembered and tried again only when it or its page
+(or a conflict). The old file is removed once the page is rewritten and no page links to it any more, those in the
+trash included; a page in conflict keeps it. A file the wiki refused (type, size, antivirus) is remembered and tried again only when it or its page
 changes; a network failure is tried again on the next run.
 
 The record key is the Confluence address given with `--url`. A space that already holds pages imported from another

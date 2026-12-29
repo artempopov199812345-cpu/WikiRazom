@@ -4,12 +4,14 @@
  * fragment of a longer block.
  */
 
+import { plainTags } from "../../../../server/src/content/inline-tags.js";
+
 /** Shorter fragments such as "і" or "так" would match too many blocks, so they are not used to mark. */
 export const MIN_MATCH_LENGTH = 4;
 
 /** Text a rendered block shows: Markdown markup is dropped. */
 export function plainText(line: string): string {
-    return line
+    return plainTags(line)
         .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
         .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
         .replace(/[*_`~|]+/g, " ");

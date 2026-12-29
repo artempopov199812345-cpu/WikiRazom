@@ -5,8 +5,11 @@ import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import {
     IconArrowsMaximize,
     IconArrowsMove,
+    IconCopy,
     IconDots,
     IconDownload,
+    IconEyeCheck,
+    IconEyePlus,
     IconGitPullRequest,
     IconHistory,
     IconInfoCircle,
@@ -21,6 +24,7 @@ import {
     IconSchema,
     IconSettings,
     IconSparkles,
+    IconTemplate,
     IconTextSize,
     IconTrash,
 } from "@tabler/icons-react";
@@ -31,6 +35,7 @@ import { PinPageAction } from "./space/PinPageAction";
 import { FontSizeControl } from "./page/FontSizeControl";
 import { PageInfoModal } from "./page/PageInfo";
 import { openAcknowledgementSetup } from "./page/AcknowledgementBar";
+import { useWatching } from "./notices/useWatching";
 
 /** Tabs under the article that the top bar can open. Comments live in the rail or the drawer, not in a tab. */
 export type PageTabValue = "attachments" | "history";
@@ -55,6 +60,9 @@ interface PageActionBarProps {
     onPropose: () => void;
     onVerify: () => void;
     onCreateChild: () => void;
+    onCopy: () => void;
+    /** Present for those who manage the templates of the space. */
+    onSaveTemplate?: () => void;
     onMove: () => void;
     onInsertDiagram: () => void;
     onSettings: () => void;
@@ -79,6 +87,10 @@ export function PageActionBar(props: PageActionBarProps) {
     const compact = useMediaQuery(COMPACT_QUERY) ?? false;
     // Focus mode is for wide screens only (the sidebar and the rail are the chrome it hides).
     const wide = useMediaQuery("(min-width: 768px)") ?? false;
+    // Editing and commenting follow the page by themselves, so the state is asked again after either.
+    const watching = useWatching({ type: "page", id: pageId }, `${page.version}:${commentsCount}`);
+    const watchLabel = watching.state ? ui("Не стежити", "Stop following") : ui("Стежити", "Follow");
+    const WatchIcon = watching.state ? IconEyeCheck : IconEyePlus;
     const [exportOpened,exportHandlers]=useDisclosure(false);
     const [infoOpened, infoHandlers] = useDisclosure(false);
     const [sizeOpened, setSizeOpened] = useState(false);
@@ -126,6 +138,9 @@ export function PageActionBar(props: PageActionBarProps) {
                 </Popover>
             )}
             <FavoriteButton pageId={pageId} size="md" />
+            {!compact && watching.state !== undefined && (
+                <IconAction label={watchLabel} icon={<WatchIcon size={18} stroke={1.6} />} onClick={() => void watching.toggle()} />
+            )}
             {props.onAi && (
                 <Button
                     size="sm"
@@ -172,6 +187,11 @@ export function PageActionBar(props: PageActionBarProps) {
                         {ui("Режим фокусу","Focus mode")}</Menu.Item>
                 )}
                 <Menu.Item leftSection={<IconDownload size={16}/>} onClick={exportHandlers.open}>{ui("Експорт і друк","Export and print")}</Menu.Item>
+                {compact && watching.state !== undefined && (
+                    <Menu.Item leftSection={<WatchIcon size={16} />} onClick={() => void watching.toggle()}>
+                        {watchLabel}
+                    </Menu.Item>
+                )}
                 {compact && (
                     <Menu.Item leftSection={<IconLink size={16} />} onClick={props.onCopyLink}>
                         {ui("Копіювати посилання","Copy link")}</Menu.Item>
@@ -191,6 +211,12 @@ export function PageActionBar(props: PageActionBarProps) {
                 {canEdit && (
                     <Menu.Item leftSection={<IconPlus size={16} />} onClick={props.onCreateChild}>
                         {ui("Нова підсторінка","New subpage")}</Menu.Item>
+                )}
+                <Menu.Item leftSection={<IconCopy size={16} />} onClick={props.onCopy}>
+                    {ui("Копіювати сторінку","Copy page")}</Menu.Item>
+                {props.onSaveTemplate && (
+                    <Menu.Item leftSection={<IconTemplate size={16} />} onClick={props.onSaveTemplate}>
+                        {ui("Зберегти як шаблон","Save as template")}</Menu.Item>
                 )}
                 {canEdit && (
                     <Menu.Item leftSection={<IconArrowsMove size={16} />} onClick={props.onMove}>

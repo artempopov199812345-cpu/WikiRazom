@@ -61,6 +61,12 @@ describe("imported password hashes", () => {
         expect(await storedHash("old@imported.test")).toBe(upgraded);
     });
 
+    it("lets both of two first sign-ins at the same moment in, though one hash replaces the other", async () => {
+        await svc.createUser(admin, { email: "twice@imported.test", name: "Два пристрої", passwordHash: HASH });
+        const both = await Promise.all([login("twice@imported.test", PASSWORD), login("twice@imported.test", PASSWORD)]);
+        expect(both.map((answer) => answer.statusCode)).toEqual([200, 200]);
+    });
+
     it("keeps a disabled imported account out, its hash unchanged", async () => {
         const user = await svc.createUser(admin, { email: "off@imported.test", name: "Вимкнена", passwordHash: HASH });
         await svc.updateUser(admin, user.id, { disabled: true });
