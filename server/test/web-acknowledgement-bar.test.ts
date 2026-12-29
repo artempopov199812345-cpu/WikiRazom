@@ -4,9 +4,10 @@
  * tally, the report and its CSV; a page that does not ask shows nothing until the page actions open its settings.
  */
 import { MantineProvider } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AcknowledgementBar, openAcknowledgementSetup } from "../../web/src/components/page/AcknowledgementBar.js";
 import type { AcknowledgementDto } from "../../web/src/api.js";
 
@@ -19,6 +20,7 @@ let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 let current: AcknowledgementDto;
 let requests: string[];
+let reminded = 0;
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const settle = async () => {
@@ -82,6 +84,7 @@ beforeEach(() => {
         const path = new URL(input, ORIGIN).pathname;
         requests.push(`${method} ${path}${init?.body ? ` ${String(init.body)}` : ""}`);
         if (path === `/api/pages/${PAGE}/acknowledgement/confirm`) current = { ...current, mine: MARK };
+        else if (path === `/api/pages/${PAGE}/acknowledgement/remind`) return json(200, { reminded });
         else if (path === "/api/directory") return json(200, { users: [], agents: [], groups: [] });
         else if (path !== `/api/pages/${PAGE}/acknowledgement`) return json(404, { error: { code: "not_found", message: "Немає" } });
         return json(200, current);
@@ -128,6 +131,39 @@ describe("AcknowledgementBar", () => {
         await mount({ enabled: true, statement: "", mine: null, report: { audience: [], people: [{ userId: "u2", name: "Богдан", asked: false, marks: [MARK] }] } });
         expect(container!.textContent).toContain("Ознайомились 1");
         expect(container!.textContent).not.toContain("з 1");
+    });
+
+    it("asks for the state again when the page is loaded again", async () => {
+        const show = async (loaded: object) =>
+            act(async () => {
+                root!.render(createElement(MantineProvider, null, createElement(AcknowledgementBar, { pageId: PAGE, version: 3, loaded })));
+                await settle();
+            });
+        current = { enabled: false, statement: "", mine: null, report: null };
+        await show({ load: 1 });
+        expect(container!.querySelector("button")).toBeNull();
+        current = { enabled: true, statement: "", mine: null, report: null };
+        await show({ load: 2 });
+        expect(button("Ознайомлений")).toBeTruthy();
+    });
+
+    it("offers a reminder while somebody asked has not acknowledged, and says whether anyone was reminded", async () => {
+        const people = [{ userId: "u1", name: "Алла", asked: true, marks: [] }, { userId: "u2", name: "Богдан", asked: true, marks: [MARK] }];
+        const asking = (listed: typeof people): AcknowledgementDto => ({ enabled: true, statement: "", mine: MARK, report: { audience: [{ type: "user", id: "u1", name: "Алла" }], people: listed } });
+        const said = vi.spyOn(notifications, "show").mockReturnValue("");
+        await mount(asking(people));
+        reminded = 1;
+        await press("Нагадати");
+        expect(requests).toContain(`POST /api/pages/${PAGE}/acknowledgement/remind {}`);
+        reminded = 0;
+        await press("Нагадати");
+        expect(said.mock.calls.map(([toast]) => toast.title)).toEqual(["Нагадано", "Нагадувати ще рано"]);
+        said.mockRestore();
+
+        await act(async () => root!.unmount());
+        root = createRoot(container!);
+        await mount(asking(people.slice(1)));
+        expect([...container!.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Нагадати");
     });
 
     it("gives the people who look after the page the tally and a CSV report of who has and has not acknowledged", async () => {

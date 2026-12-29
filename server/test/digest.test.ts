@@ -1,10 +1,10 @@
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer, type Server as NetServer } from "node:net";
 import type { AddressInfo } from "node:net";
 import type { FastifyInstance } from "fastify";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { agentFromToken, hashPassword } from "../src/auth.js";
-import { buildDigest, Digest, digestFromEnv, DigestScheduler, isoDay, isoWeekKey, splitForTelegram } from "../src/digest.js";
+import { buildDigest, checkDigestEnv, Digest, digestConfig, digestSchedule, DigestScheduler, isoDay, isoWeekKey, splitForTelegram } from "../src/digest.js";
 import { type Db, newId, openDb } from "../src/db.js";
 import { buildApp } from "../src/http.js";
 import { createServices } from "../src/services.js";
@@ -12,6 +12,8 @@ import type { Services } from "../src/contract.js";
 import type { Actor } from "../src/types.js";
 import { buildMessage, encodeHeader, sendMail } from "../src/smtp.js";
 import { getSetting } from "../src/settings.js";
+import { createSettingsStore, type SettingsStore } from "../src/settings/index.js";
+import { decodeSubject, parseMail, type SmtpFake, startSmtp } from "./helpers/smtp-fake.js";
 
 interface Fake {
     base: string;
@@ -20,13 +22,6 @@ interface Fake {
 
 interface TelegramFake extends Fake {
     requests: { path: string; body: Record<string, unknown> }[];
-}
-
-interface SmtpFake {
-    port: number;
-    messages: string[];
-    commands: string[];
-    close(): Promise<void>;
 }
 
 let db: Db;
@@ -48,12 +43,12 @@ const ADMIN_PASSWORD = "admin-pass-123";
 const uid = (prefix: string): string => `${prefix}${++seq}${Date.now().toString(36)}`;
 const DAY = 86_400_000;
 
-async function listen(server: Server | NetServer): Promise<number> {
+async function listen(server: Server): Promise<number> {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
     return (server.address() as AddressInfo).port;
 }
 
-const close = (server: Server | NetServer): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
+const close = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()));
 
 function startTelegram(fail?: string): Promise<TelegramFake> {
     const requests: TelegramFake["requests"] = [];
@@ -88,84 +83,6 @@ function startWebhook(status = 200): Promise<Fake & { hits: string[] }> {
         });
     });
     return listen(server).then((port) => ({ base: `http://127.0.0.1:${port}`, hits, close: () => close(server) }));
-}
-
-/** A small SMTP server: EHLO, AUTH LOGIN, MAIL, RCPT, DATA, QUIT. Records the commands and the message bodies. */
-function startSmtp(authOk = true): Promise<SmtpFake> {
-    const messages: string[] = [];
-    const commands: string[] = [];
-    const server = createNetServer((sock) => {
-        sock.setEncoding("utf8");
-        sock.on("error", () => undefined);
-        sock.write("220 fake.test ESMTP\r\n");
-        let buf = "";
-        let inData = false;
-        let data = "";
-        let authStep = 0;
-        sock.on("data", (chunk: string) => {
-            buf += chunk;
-            let idx = buf.indexOf("\r\n");
-            while (idx !== -1) {
-                const line = buf.slice(0, idx);
-                buf = buf.slice(idx + 2);
-                idx = buf.indexOf("\r\n");
-                if (inData) {
-                    if (line === ".") {
-                        inData = false;
-                        messages.push(data);
-                        data = "";
-                        sock.write("250 queued\r\n");
-                    } else {
-                        data += `${line.startsWith("..") ? line.slice(1) : line}\r\n`;
-                    }
-                    continue;
-                }
-                commands.push(line);
-                const up = line.toUpperCase();
-                if (authStep === 1) {
-                    authStep = 2;
-                    sock.write("334 UGFzc3dvcmQ6\r\n");
-                } else if (authStep === 2) {
-                    authStep = 0;
-                    sock.write(authOk ? "235 2.7.0 accepted\r\n" : "535 5.7.8 bad credentials\r\n");
-                } else if (up.startsWith("EHLO")) {
-                    sock.write("250-fake.test\r\n250 AUTH LOGIN\r\n");
-                } else if (up === "AUTH LOGIN") {
-                    authStep = 1;
-                    sock.write("334 VXNlcm5hbWU6\r\n");
-                } else if (up.startsWith("MAIL FROM") || up.startsWith("RCPT TO")) {
-                    sock.write("250 ok\r\n");
-                } else if (up === "DATA") {
-                    inData = true;
-                    sock.write("354 end with <CRLF>.<CRLF>\r\n");
-                } else if (up === "QUIT") {
-                    sock.write("221 bye\r\n");
-                    sock.end();
-                } else {
-                    sock.write("502 unknown\r\n");
-                }
-            }
-        });
-    });
-    return listen(server).then((port) => ({ port, messages, commands, close: () => close(server) }));
-}
-
-/** Splits a raw message into its headers and the (base64) body. */
-function parseMail(raw: string): { headers: Record<string, string>; text: string } {
-    const sep = raw.indexOf("\r\n\r\n");
-    const head = raw.slice(0, sep);
-    const headers: Record<string, string> = {};
-    for (const line of head.split("\r\n")) {
-        const i = line.indexOf(":");
-        if (i > 0) headers[line.slice(0, i)] = line.slice(i + 1).trim();
-    }
-    const body = raw.slice(sep + 4).replace(/\r\n/g, "");
-    return { headers, text: Buffer.from(body, "base64").toString("utf8") };
-}
-
-function decodeSubject(value: string): string {
-    const m = /^=\?UTF-8\?B\?(.+)\?=$/.exec(value);
-    return m ? Buffer.from(m[1], "base64").toString("utf8") : value;
 }
 
 beforeAll(async () => {
@@ -224,55 +141,103 @@ afterAll(async () => {
 
 // ---- configuration -----------------------------------------------------------------
 
-describe("digestFromEnv", () => {
-    it("has no channels and defaults to Monday 09:00", () => {
-        const { config, schedule } = digestFromEnv({});
-        expect(config.telegram).toBeUndefined();
-        expect(config.email).toBeUndefined();
-        expect(config.webhookUrl).toBeUndefined();
-        expect(schedule).toEqual({ day: 1, hour: 9 });
+describe("digest configuration", () => {
+    let own: Db;
+    let store: SettingsStore | undefined;
+    beforeAll(async () => {
+        own = await openDb({ pgliteDir: "memory" });
+    });
+    afterEach(async () => {
+        store?.close();
+        await own.query("DELETE FROM settings");
+    });
+    afterAll(() => own?.close());
+    const settingsOf = async (env: NodeJS.ProcessEnv): Promise<SettingsStore> => (store = await createSettingsStore(own, { env: { SETTINGS_ENCRYPTION_KEY: randomBytes(32).toString("base64"), ...env } }));
+    const fromEnv = async (env: NodeJS.ProcessEnv) => {
+        const settings = await settingsOf(env);
+        return { config: digestConfig(settings), schedule: digestSchedule(settings) };
+    };
+
+    it("has no channels and defaults to Monday 09:00", async () => {
+        const { config, schedule } = await fromEnv({});
+        expect([config.telegram, config.email, config.webhookUrl]).toEqual([undefined, undefined, undefined]);
+        expect(schedule).toEqual({ day: 1, hour: 9, minute: 0 });
     });
 
-    it("reads Telegram, SMTP and webhook channels", () => {
-        const { config, schedule } = digestFromEnv({
+    it("reads Telegram, SMTP and webhook channels from the environment", async () => {
+        const { config, schedule } = await fromEnv({
             TELEGRAM_BOT_TOKEN: "1:T",
             TELEGRAM_CHAT_ID: "-100",
             SMTP_HOST: "smtp.test",
             SMTP_PORT: "465",
             SMTP_USER: "u@test",
             SMTP_PASS: "p",
-            DIGEST_TO: "a@test, b@test",
+            DIGEST_TO: "a@test, b@test,a@test",
             DIGEST_WEBHOOK_URL: "https://hooks.test/x",
             DIGEST_DAY: "5",
             DIGEST_HOUR: "18",
         });
         expect(config.telegram).toEqual({ token: "1:T", chatId: "-100" });
         expect(config.email?.to).toEqual(["a@test", "b@test"]);
-        expect(config.email?.smtp).toMatchObject({ host: "smtp.test", port: 465, secure: "tls", from: "u@test" });
+        expect(config.email?.smtp).toMatchObject({ host: "smtp.test", port: 465, secure: "tls", user: "u@test", pass: "p", from: "u@test" });
         expect(config.webhookUrl).toBe("https://hooks.test/x");
-        expect(schedule).toEqual({ day: 5, hour: 18 });
+        expect(schedule).toEqual({ day: 5, hour: 18, minute: 0 });
     });
 
-    it("splits a comma-joined DIGEST_TO into distinct recipients and refuses a malformed one at startup", () => {
-        const { config } = digestFromEnv({ SMTP_HOST: "h", DIGEST_TO: "a@t.example, b@t.example,a@t.example", SMTP_FROM: "w@t" });
-        expect(config.email?.to).toEqual(["a@t.example", "b@t.example"]);
-        expect(() => digestFromEnv({ SMTP_HOST: "h", DIGEST_TO: "a@t, not an address", SMTP_FROM: "w@t" })).toThrow(/DIGEST_TO/);
+    it("picks the encryption by the port, and leaves a port nobody has set to the encryption", async () => {
+        const smtpOf = async (env: NodeJS.ProcessEnv) => {
+            const { config } = await fromEnv({ SMTP_HOST: "h", DIGEST_TO: "a@t", SMTP_FROM: "w@t", ...env });
+            store?.close();
+            return [config.email?.smtp.port, config.email?.smtp.secure];
+        };
+        expect(await smtpOf({ SMTP_PORT: "587" })).toEqual([587, "starttls"]);
+        expect(await smtpOf({ SMTP_PORT: "465", SMTP_SECURE: "starttls" })).toEqual([465, "starttls"]);
+        expect(await smtpOf({ SMTP_SECURE: "tls" })).toEqual([undefined, "tls"]);
     });
 
-    it("picks STARTTLS for other ports unless SMTP_SECURE says otherwise", () => {
-        const base = { SMTP_HOST: "h", DIGEST_TO: "a@t", SMTP_FROM: "w@t" };
-        expect(digestFromEnv({ ...base, SMTP_PORT: "587" }).config.email?.smtp.secure).toBe("starttls");
-        expect(digestFromEnv({ ...base, SMTP_PORT: "465", SMTP_SECURE: "starttls" }).config.email?.smtp.secure).toBe("starttls");
+    it("takes from the environment whatever it used to: any writing of a number or an address, a long list, a password as it is", async () => {
+        const many = Array.from({ length: 60 }, (_, i) => `p${i}@t.example`);
+        const env = { SMTP_HOST: "h", SMTP_FROM: "w@t", SMTP_USER: "u", SMTP_PASS: " pa55 ", DIGEST_TO: many.join(","), DIGEST_WEBHOOK_URL: "HTTPS://Hooks.example.com/X", DIGEST_HOUR: "018" };
+        expect(() => checkDigestEnv(env)).not.toThrow();
+        const { config, schedule } = await fromEnv(env);
+        expect([config.email?.to, config.email?.smtp.pass, config.webhookUrl, schedule.hour]).toEqual([many, " pa55 ", "https://hooks.example.com/X", 18]);
     });
 
-    it("refuses half-filled or invalid settings instead of skipping them", () => {
-        expect(() => digestFromEnv({ TELEGRAM_BOT_TOKEN: "1:T" })).toThrow(/TELEGRAM_CHAT_ID/);
-        expect(() => digestFromEnv({ DIGEST_TO: "a@t" })).toThrow(/SMTP_HOST/);
-        expect(() => digestFromEnv({ DIGEST_TO: "a@t", SMTP_HOST: "h" })).toThrow(/SMTP_FROM/);
-        expect(() => digestFromEnv({ DIGEST_DAY: "8" })).toThrow(/DIGEST_DAY/);
-        expect(() => digestFromEnv({ DIGEST_HOUR: "24" })).toThrow(/DIGEST_HOUR/);
-        expect(() => digestFromEnv({ SMTP_HOST: "h", DIGEST_TO: "a@t", SMTP_FROM: "w@t", SMTP_SECURE: "ssl" })).toThrow(/SMTP_SECURE/);
-        expect(() => digestFromEnv({ DIGEST_WEBHOOK_URL: "ftp://x" })).toThrow(/DIGEST_WEBHOOK_URL/);
+    it("refuses half-filled or invalid variables at the start instead of skipping them", () => {
+        const mail = { SMTP_HOST: "h", DIGEST_TO: "a@t", SMTP_FROM: "w@t" };
+        expect(() => checkDigestEnv({ ...mail, SMTP_PORT: "465", TELEGRAM_BOT_TOKEN: "1:T", TELEGRAM_CHAT_ID: "2", DIGEST_WEBHOOK_URL: "https://x.test" })).not.toThrow();
+        expect(() => checkDigestEnv({ TELEGRAM_BOT_TOKEN: "1:T" })).toThrow(/TELEGRAM_CHAT_ID/);
+        expect(() => checkDigestEnv({ DIGEST_TO: "a@t" })).toThrow(/SMTP_HOST/);
+        expect(() => checkDigestEnv({ DIGEST_TO: "a@t", SMTP_HOST: "h" })).toThrow(/SMTP_FROM/);
+        expect(() => checkDigestEnv({ ...mail, DIGEST_TO: "a@t, not an address" })).toThrow(/DIGEST_TO/);
+        expect(() => checkDigestEnv({ ...mail, SMTP_PORT: "0" })).toThrow(/SMTP_PORT/);
+        expect(() => checkDigestEnv({ ...mail, SMTP_SECURE: "ssl" })).toThrow(/SMTP_SECURE/);
+        expect(() => checkDigestEnv({ SMTP_PORT: "0", SMTP_SECURE: "ssl" })).not.toThrow(); // nothing is mailed
+        expect(() => checkDigestEnv({ DIGEST_DAY: "8" })).toThrow(/DIGEST_DAY/);
+        expect(() => checkDigestEnv({ DIGEST_HOUR: "24" })).toThrow(/DIGEST_HOUR/);
+        expect(() => checkDigestEnv({ DIGEST_WEBHOOK_URL: "ftp://x" })).toThrow(/DIGEST_WEBHOOK_URL/);
+    });
+
+    it("follows the administrator's settings without a restart, and leaves out what is half filled in or turned off", async () => {
+        const settings = await settingsOf({ TELEGRAM_CHAT_ID: "-100" });
+        const set = (values: Record<string, unknown>) => settings.update(admin, values);
+        const smtp = await startSmtp();
+        try {
+            const digest = new Digest(own, () => digestConfig(settings));
+            const scheduler = new DigestScheduler(own, digest, () => digestSchedule(settings));
+            const at = (hour: number, minute: number) => new Date(2031, 0, 7, hour, minute); // Tuesday
+            await set({ "digest.smtpTo": ["team@digest.test"], "digest.weekday": "tuesday", "digest.time": "10:30" });
+            expect(digest.channels()).toEqual([]);
+            await set({ "digest.smtpHost": "127.0.0.1", "digest.smtpPort": smtp.port, "digest.smtpTls": "none", "digest.smtpFrom": "wiki@digest.test" });
+            expect(digest.channels()).toEqual(["email"]);
+            await set({ "digest.enabled": false });
+            expect([digest.channels(), await scheduler.tick(at(10, 30))]).toEqual([[], false]);
+            await set({ "digest.enabled": true });
+            expect([await scheduler.tick(at(10, 29)), await scheduler.tick(at(10, 30))]).toEqual([false, true]);
+            expect(smtp.messages.map((raw) => parseMail(raw).headers.To)).toEqual(["team@digest.test"]);
+        } finally {
+            await smtp.close();
+        }
     });
 });
 
@@ -363,6 +328,20 @@ describe("SMTP client", () => {
         expect(raw).toContain("Content-Transfer-Encoding: base64");
         expect(decodeSubject(encodeHeader("Дайджест"))).toBe("Дайджест");
         expect(parseMail(raw).text).toBe("Привіт");
+    });
+
+    it("folds a long header into encoded words that mail programs read, and encodes the sender's name", () => {
+        const title = `${"Дуже довга назва сторінки 🤖 ".repeat(40)}кінець`;
+        const raw = buildMessage("Вікі команди <w@test.local>", ["a@test.local"], { subject: title, text: "x" });
+        const head = raw.slice(0, raw.indexOf("\r\n\r\n"));
+        for (const word of head.match(/=\?[^\s]+\?=/g)!) expect(word.length).toBeLessThanOrEqual(75);
+        for (const line of head.split("\r\n")) expect(line.length).toBeLessThanOrEqual(100);
+        const { headers } = parseMail(raw);
+        expect(decodeSubject(headers.Subject)).toBe(title);
+        expect(headers.From).toMatch(/^=\?UTF-8.* <w@test\.local>$/);
+        expect(decodeSubject(headers.From)).toBe("Вікі команди <w@test.local>");
+        expect(encodeHeader("Plain title")).toBe("Plain title");
+        expect(decodeSubject(encodeHeader("a".repeat(2000)).replace(/\r\n /g, " "))).toBe("a".repeat(2000));
     });
 
     it("refuses header injection before connecting", async () => {

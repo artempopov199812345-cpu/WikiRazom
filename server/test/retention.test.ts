@@ -71,7 +71,7 @@ describe("retention", () => {
         // Retention off (0): only the bookkeeping rows go. The old audit rows and the trashed page stay.
         await settings.update(admin, { "audit.retentionDays": 0, "data.trashRetentionDays": 0 });
         const off = await purgeExpired(db, settings);
-        expect(off).toEqual({ auditRows: 0, outboxRows: 2, sessions: 1, pages: 0 });
+        expect(off).toEqual({ auditRows: 0, outboxRows: 2, sessions: 1, notifications: 0, pages: 0 });
         expect(await count("audit_log WHERE ts < now() - interval '50 days'")).toBe(oldAudit);
         expect(await count("pages WHERE id = $1", [oldTrash.id])).toBe(1);
         expect(await count("revisions WHERE page_id = $1", [oldTrash.id])).toBe(2);
@@ -101,7 +101,7 @@ describe("retention", () => {
         // A pass asked to stop before its first batch removes nothing.
         await db.query("INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('retention-stopped', $1, now() - interval '1 day')", [admin.id]);
         const stopped = await purgeExpired(db, settings, { stop: () => true });
-        expect(stopped).toEqual({ auditRows: 0, outboxRows: 0, sessions: 0, pages: 0 });
+        expect(stopped).toEqual({ auditRows: 0, outboxRows: 0, sessions: 0, notifications: 0, pages: 0 });
         expect(await count("sessions WHERE token_hash = 'retention-stopped'")).toBe(1);
 
         const full = await purgeExpired(db, settings);

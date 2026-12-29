@@ -39,6 +39,8 @@ import { FocusModeHint } from "../components/page/FocusModeHint";
 import { useFocusMode } from "../hooks/useFocusMode";
 import { CommentsPanel } from "../components/page/comments/CommentsPanel";
 import { useCommentQuote } from "../components/page/comments/useCommentQuote";
+import { useNoticeVisit } from "../components/notices/useNoticeVisit";
+import { useLinkedComment } from "../components/page/comments/useLinkedComment";
 import { EMPTY_COMMENT_DRAFT, type CardDrafts, type CommentDraft } from "../components/page/comments/commentDraft";
 import { PermissionsDrawer } from "../components/PermissionsDrawer";
 import { RichEditor } from "../components/RichEditor";
@@ -46,6 +48,7 @@ import { useSpaceContext, type TreeCache } from "../components/SpaceContext";
 import { downloadMarkdownBundle } from "../exportMarkdown";
 import { useAsync } from "../hooks";
 import { atLeast } from "../levels";
+import { refreshUnread } from "../notices";
 import { isConflict, notifyConflict, notifyError, notifySuccess } from "../notify";
 // Edit mode's layout (.page-edit, the single-column grid) is styled by editor.css. A page can open straight into edit mode
 // (?edit=1) before the editor chunk has been fetched, so this page imports the stylesheet too.
@@ -166,7 +169,7 @@ function PageScreen({ pageId }: { pageId: string }) {
     useEffect(() => {
         if (!page || mode !== "view" || viewRecorded.current) return;
         viewRecorded.current = true;
-        discovery.recordView(page.id);
+        void discovery.recordView(page.id).then(refreshUnread);
     }, [page, mode]);
 
     // The "e" shortcut from the shell: same as "Редагувати", or the proposal form when the reader cannot edit.
@@ -237,6 +240,10 @@ function PageScreen({ pageId }: { pageId: string }) {
         commentsLinkHandled.current = true;
         openComments();
     }, [page, hash, searchParams]);
+
+    useNoticeVisit(mode === "view", pageState.reload);
+
+    const linkedComment = useLinkedComment(comments, { ready: mode === "view", delayMs: reduceMotion ? 0 : 260, reveal: revealComment });
 
     if (pageState.error !== undefined && page === undefined) {
         if (pageState.error instanceof ApiError && pageState.error.status === 404) {
@@ -578,6 +585,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                             anchor={commentAnchor}
                             onAnchorChange={setCommentAnchor}
                             onShowAnchor={showAnchorInText}
+                            linkedId={linkedComment}
                         />}
                         <button
                             type="button"
@@ -621,6 +629,7 @@ function PageScreen({ pageId }: { pageId: string }) {
                         anchor={commentAnchor}
                         onAnchorChange={setCommentAnchor}
                         onShowAnchor={showAnchorInText}
+                        linkedId={linkedComment}
                     />
                 </Drawer>
             )}

@@ -89,7 +89,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 `X-WikiRazom-Event`, `X-WikiRazom-Delivery`, `X-WikiRazom-Timestamp` (Unix-секунди), `X-WikiRazom-Signature: sha256=HMAC-SHA256(секрет, "<timestamp>.<delivery>.<тіло>")`.
 Повтори мають той самий `X-WikiRazom-Delivery`. Деталі, повтори і обмеження - у README, розділ «Вебхуки».
 
-**Дайджест.** Щотижневий розклад і канали задаються змінними середовища (README, розділ «Щотижневий дайджест»).
+**Дайджест.** Щотижневий розклад і канали задаються в налаштуваннях вікі або змінними середовища (README, розділ «Щотижневий дайджест»).
 
 **Вкладення.** Відомості про файли зберігаються в базі, вміст на диску ([file-storage.md](file-storage.md)): резервна копія складається з обох.
 Завантажувати та видаляти може той, хто має рівень `edit` на сторінці (агент - лише з токеном рівня edit);
@@ -112,15 +112,26 @@ switches the feature off (the button is hidden, marks given stay).
 - `GET /api/pages/:id/acknowledgement` → `{ enabled, statement, mine: { at, pageVersion, imported, statement } | null, report }`; `report` is `{ audience: [{ type: "user"|"group", id, name }], people: [{ userId, name, asked, marks: [...] }] }` for the people who look after the page while acknowledgement is on, else null. `people` lists everyone asked (a group asks its members now, the built-in `everyone` every active person) and anyone else who acknowledged (`asked: false`); marks newest first.
 - `PUT /api/pages/:id/acknowledgement` with `{ statement?, audience: [{ type, id }] }` turns it on or changes it (up to 500 people and groups; humans who look after the page; audit `acknowledgement.require`).
 - `DELETE /api/pages/:id/acknowledgement` turns it off and keeps the marks (audit `acknowledgement.stop`); 204.
+- `POST /api/pages/:id/acknowledgement/remind` → `{ reminded }`; asks again those who have not acknowledged, except people asked within the last hour (humans who look after the page; audit `acknowledgement.remind`; 409 when the page does not ask).
 - `POST /api/pages/:id/acknowledgement/confirm` with `{ version }` → the state; the reader's confirmation of the version they had open (400 for a missing or invalid version), humans only, read access; 409 when the page does not ask. A person with a mark already gets it back and nothing is added; the first confirmation is audited as `page.acknowledge`.
 
 Marks carried over from another wiki (`imported`) keep their date and the text they were given under; a person may have several. The MCP tool `get_acknowledgements` gives agents the same state; agents never confirm.
+
+## Notifications
+
+What is told, and to whom: [notifications.md](notifications.md). Humans only: an agent token gets 403.
+
+- `GET /api/notifications?limit=20&cursor=` → `{ items: [{ id, kind, at, read, changes, actor: { type, id, name } | null, title, icon, pageId, spaceName, commentId, proposalId, excerpt }], next }`, newest first, up to 50; `next` is the cursor of the next page or null. Only what the person can open now.
+- `GET /api/notifications/count` → `{ unread }`, counted among the newest 100. An open tab asks every minute, so it does not count as activity for `security.sessionIdleHours`.
+- `POST /api/notifications/read` with `{ ids }`, `{ commentId }` or `{ until }` (all up to this time: `at` of the newest one shown) → `{ unread }`.
+- `GET /api/notifications/mail` → `{ mail: "off" | "personal" | "all", available }`; `available` is false while the wiki sends people no mail, which is the default. `PUT` with `{ mail }`; 204.
+- `GET`, `PUT` and `DELETE /api/pages/:id/watch`, and the same for `/api/spaces/:id/watch` → `{ watching }`; read access.
 
 ## Discovery
 
 Recent changes, recently viewed pages, favourites and tree neighbours, used by Home, Sidebar, Search palette and Page.
 
 - `GET /api/discovery/recent-changes?limit=20&spaceId=` → `[{ pageId, title, spaceId, spaceKey, spaceName, spaceIcon, updatedAt, updatedBy: {id, name, type}, version, excerpt }]` (only pages the actor can read; latest first).
-- `GET /api/discovery/recently-viewed?limit=10` → same item shape plus `viewedAt`; views are recorded server-side when a user opens a page (`POST /api/discovery/views/:pageId`, called by the page view; idempotent within 10 min; humans only).
+- `GET /api/discovery/recently-viewed?limit=10` → same item shape plus `viewedAt`; views are recorded server-side when a user opens a page (`POST /api/discovery/views/:pageId`, called by the page view; idempotent within 10 min; humans only; it also reads the person's notifications about the page itself).
 - `GET /api/favorites` → items in the same shape plus `starredAt`; `PUT /api/favorites/:pageId` and `DELETE /api/favorites/:pageId` (humans only; read access required; hidden or deleted pages disappear from the list automatically).
 - `GET /api/pages/:id/neighbours` → `{ previous: {pageId,title} | null, next: {...} | null }` in tree order (depth-first, siblings by position), only readable pages.

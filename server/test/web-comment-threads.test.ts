@@ -54,15 +54,15 @@ const type = async (field: HTMLTextAreaElement, value: string) => {
 const key = (field: HTMLElement, code: string, init: KeyboardEventInit = {}) =>
     act(async () => void field.dispatchEvent(new KeyboardEvent("keydown", { key: code, code, bubbles: true, cancelable: true, ...init })));
 
-function Harness({ canComment, canRemoveAny }: { canComment: boolean; canRemoveAny: boolean }) {
+function Harness({ canComment, canRemoveAny, linkedId }: { canComment: boolean; canRemoveAny: boolean; linkedId?: string }) {
     const list = useAsync(() => api.listComments("p"), []);
     const [draft, onDraftChange] = useState(EMPTY_COMMENT_DRAFT);
     const [cardDrafts, onCardDraftsChange] = useState<CardDrafts>({});
     const [opened, setOpened] = useState(true);
     toggle = () => setOpened((value) => !value);
-    return opened && createElement(CommentsPanel, { cardDrafts, onCardDraftsChange, pageId: "p", canComment, canModerate: false, canRemoveAny, comments: list, draft, onDraftChange, anchor: null, onAnchorChange: () => {} });
+    return opened && createElement(CommentsPanel, { cardDrafts, onCardDraftsChange, pageId: "p", canComment, canModerate: false, canRemoveAny, comments: list, draft, onDraftChange, anchor: null, onAnchorChange: () => {}, linkedId });
 }
-const show = async (rights = { canComment: true, canRemoveAny: false }) => {
+const show = async (rights: Parameters<typeof Harness>[0] = { canComment: true, canRemoveAny: false }) => {
     await act(async () => root.render(createElement(MantineProvider, { env: "test" }, createElement(Harness, rights))));
     await settle();
 };
@@ -104,6 +104,17 @@ describe("CommentsPanel threads", () => {
         expect(card("a1").closest(".comment-replies")).not.toBeNull();
         expect(card("b1").textContent).toContain("змінено");
         expect(card("a1").textContent).not.toContain("змінено");
+    });
+
+    it("shows a resolved thread when a link leads to it or to a reply in it, and hides it otherwise", async () => {
+        comments = [comment("a", "me", { resolved: true }), comment("a1", "олег", { parentId: "a" }), comment("b", "me")];
+        const isUnfolded = () => container.querySelector(".comment-resolved-toggle")?.getAttribute("aria-expanded") === "true";
+        await show();
+        expect([card("a"), isUnfolded()]).toEqual([null, false]);
+        await show({ canComment: true, canRemoveAny: false, linkedId: "b" });
+        expect(card("a")).toBeNull();
+        await show({ canComment: true, canRemoveAny: false, linkedId: "a1" });
+        expect([Boolean(card("a")), Boolean(card("a1")), isUnfolded()]).toEqual([true, true, true]);
     });
 
     it("offers each action to those who may take it", async () => {

@@ -6,6 +6,7 @@
  * Precedence is decided by the store: database value ?? environment variable ?? the default below.
  */
 import { z } from "zod";
+import { ADDRESS_PATTERN } from "../smtp.js";
 
 export type Scope = "public" | "client" | "admin";
 
@@ -17,6 +18,7 @@ export type SectionId =
     | "search"
     | "ai"
     | "voice"
+    | "mail"
     | "notifications"
     | "integrations"
     | "google"
@@ -109,6 +111,8 @@ export interface ListField extends FieldBase {
 export interface SecretField extends FieldBase {
     readonly type: "secret";
     readonly secret: true;
+    /** Kept exactly as given: white space at either end belongs to it. */
+    readonly verbatim?: true;
     readonly maxLength: number;
     readonly placeholder?: string;
     readonly default: null;
@@ -154,6 +158,7 @@ export const SECTIONS = [
     { id: "search", title: "Пошук" },
     { id: "ai", title: "AI" },
     { id: "voice", title: "Голос і диктування" },
+    { id: "mail", title: "Пошта (необов'язково)" },
     { id: "notifications", title: "Сповіщення і дайджест" },
     { id: "integrations", title: "Інтеграції" },
     { id: "google", title: "Google Drive" },
@@ -218,15 +223,16 @@ const WEEKDAY_OPTIONS = [
     { value: "sunday", label: "Неділя" },
 ] as const satisfies readonly Option[];
 
-const WEEKDAY_NAMES = WEEKDAY_OPTIONS.map((o) => o.value);
+/** From Monday to Sunday. */
+export const WEEKDAY_NAMES: readonly string[] = WEEKDAY_OPTIONS.map((o) => o.value);
 
 const DEFAULT_LOGIN_LEAD = "Запишіть, як працює команда. Колеги знайдуть інструкцію через пошук, а ви зможете перевірити правки перед публікацією.";
 
 const HTTP_URL_PATTERN = "^(https?:\\/\\/\\S+)?$";
-const EMAIL_LIST_PATTERN = "^[^\\s@,]+@[^\\s@,]+$";
 const DOMAIN_PATTERN = "^[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$";
 // http(s) address without a user name or password: the lookahead refuses an "@" before the first "/" (the authority).
 const NO_CREDENTIALS = "(?![^\\/\\s]*@)";
+const DIGEST_WEBHOOK_PATTERN = `^(https?:\\/\\/${NO_CREDENTIALS}\\S+)?$`;
 const VOICE_BASE_URL_PATTERN = `^https?:\\/\\/${NO_CREDENTIALS}\\S+$`;
 const VOICE_LOCAL_URL_PATTERN = `^(https?:\\/\\/${NO_CREDENTIALS}\\S+)?$`;
 
@@ -296,7 +302,7 @@ export const FIELDS = [
         section: "general",
         type: "string",
         label: "Публічна адреса",
-        help: "Публічна адреса вікі (https://…) для посилань студії (/studio): адреси проєктів, вебхуки студії, документація для агентів. Зміна діє після перезапуску сервера. Порожньо: localhost, такі посилання для інших не відкриються.",
+        help: "Публічна адреса вікі (https://…) для посилань у листах сповіщень і для студії (/studio): адреси проєктів, вебхуки студії, документація для агентів. Для студії зміна діє після перезапуску сервера. Порожньо: localhost, такі посилання для інших не відкриються.",
         scope: "admin",
         env: "PUBLIC_URL",
         maxLength: 300,
@@ -1254,6 +1260,92 @@ export const FIELDS = [
         default: "",
     },
 
+    // ---- mail ----------------------------------------------------------------------------------
+    {
+        key: "digest.smtpHost",
+        section: "mail",
+        type: "string",
+        label: "SMTP-сервер",
+        help: "Адреса поштового сервера для дайджесту й сповіщень.",
+        scope: "admin",
+        env: "SMTP_HOST",
+        maxLength: 255,
+        placeholder: "smtp.example.com",
+        default: "",
+    },
+    {
+        key: "digest.smtpPort",
+        section: "mail",
+        type: "integer",
+        label: "Порт SMTP",
+        help: "Типово 587 (STARTTLS), 465 (TLS) або 25 (без шифрування).",
+        scope: "admin",
+        env: "SMTP_PORT",
+        min: 1,
+        max: 65535,
+        default: 587,
+    },
+    {
+        key: "digest.smtpTls",
+        section: "mail",
+        type: "select",
+        label: "Шифрування SMTP",
+        help: "TLS зазвичай на порту 465, STARTTLS на 587.",
+        scope: "admin",
+        env: "SMTP_SECURE",
+        envParse: (raw: string) => raw.trim().toLowerCase(),
+        options: [
+            { value: "starttls", label: "STARTTLS" },
+            { value: "tls", label: "TLS" },
+            { value: "none", label: "Без шифрування" },
+        ],
+        default: "starttls",
+    },
+    {
+        key: "digest.smtpUser",
+        section: "mail",
+        type: "string",
+        label: "Логін SMTP",
+        help: "Лишіть порожнім, якщо сервер не потребує входу.",
+        scope: "admin",
+        env: "SMTP_USER",
+        maxLength: 255,
+        default: "",
+    },
+    {
+        key: "digest.smtpPassword",
+        section: "mail",
+        type: "secret",
+        label: "Пароль SMTP",
+        help: "Зберігається зашифрованим.",
+        scope: "admin",
+        secret: true,
+        verbatim: true,
+        env: "SMTP_PASS",
+        maxLength: 500,
+        default: null,
+    },
+    {
+        key: "digest.smtpFrom",
+        section: "mail",
+        type: "string",
+        label: "Адреса відправника",
+        help: "Від кого приходять листи дайджесту й сповіщень. Порожньо: логін SMTP.",
+        scope: "admin",
+        env: "SMTP_FROM",
+        maxLength: 255,
+        default: "",
+    },
+    {
+        key: "notifications.mailEnabled",
+        section: "mail",
+        type: "boolean",
+        label: "Надсилати сповіщення поштою",
+        help: "Згадки, відповіді й запити на ознайомлення приходять людям ще й листами; кожен може обрати інше на сторінці сповіщень. Вимкнено: сповіщення є лише у вікі.",
+        scope: "admin",
+        default: false,
+    },
+
     // ---- notifications -------------------------------------------------------------------------
     {
         key: "digest.enabled",
@@ -1289,7 +1381,7 @@ export const FIELDS = [
         env: "DIGEST_HOUR",
         envParse: (raw: string) => {
             const n = Number(raw.trim());
-            return /^\d{1,2}$/.test(raw.trim()) && n >= 0 && n <= 23 ? `${String(n).padStart(2, "0")}:00` : undefined;
+            return Number.isInteger(n) && n >= 0 && n <= 23 ? `${String(n).padStart(2, "0")}:00` : undefined;
         },
         default: "09:00",
     },
@@ -1317,104 +1409,31 @@ export const FIELDS = [
         default: "",
     },
     {
-        key: "digest.smtpHost",
-        section: "notifications",
-        type: "string",
-        label: "SMTP-сервер",
-        help: "Адреса поштового сервера для дайджесту.",
-        scope: "admin",
-        env: "SMTP_HOST",
-        maxLength: 255,
-        placeholder: "smtp.example.com",
-        default: "",
-    },
-    {
-        key: "digest.smtpPort",
-        section: "notifications",
-        type: "integer",
-        label: "Порт SMTP",
-        help: "Типово 587 (STARTTLS) або 465 (TLS).",
-        scope: "admin",
-        env: "SMTP_PORT",
-        min: 1,
-        max: 65535,
-        default: 587,
-    },
-    {
-        key: "digest.smtpUser",
-        section: "notifications",
-        type: "string",
-        label: "Логін SMTP",
-        help: "Лишіть порожнім, якщо сервер не потребує входу.",
-        scope: "admin",
-        env: "SMTP_USER",
-        maxLength: 255,
-        default: "",
-    },
-    {
-        key: "digest.smtpPassword",
-        section: "notifications",
-        type: "secret",
-        label: "Пароль SMTP",
-        help: "Зберігається зашифрованим.",
-        scope: "admin",
-        secret: true,
-        env: "SMTP_PASS",
-        maxLength: 500,
-        default: null,
-    },
-    {
-        key: "digest.smtpFrom",
-        section: "notifications",
-        type: "string",
-        label: "Адреса відправника",
-        help: "Від кого приходять листи дайджесту.",
-        scope: "admin",
-        env: "SMTP_FROM",
-        maxLength: 255,
-        default: "",
-    },
-    {
         key: "digest.smtpTo",
         section: "notifications",
         type: "list",
         label: "Адреси одержувачів",
-        help: "Кожна адреса отримує окремий лист.",
+        help: "Кому надсилати дайджест. Поштовий сервер задають у розділі «Пошта».",
         scope: "admin",
         env: "DIGEST_TO",
-        maxItems: 50,
-        maxLength: 255,
-        pattern: EMAIL_LIST_PATTERN,
+        maxItems: 500,
+        maxLength: 254,
+        pattern: ADDRESS_PATTERN,
         placeholder: "team@example.com",
         default: [],
-    },
-    {
-        key: "digest.smtpTls",
-        section: "notifications",
-        type: "select",
-        label: "Шифрування SMTP",
-        help: "TLS зазвичай на порту 465, STARTTLS на 587.",
-        scope: "admin",
-        env: "SMTP_SECURE",
-        envParse: (raw: string) => raw.trim().toLowerCase(),
-        options: [
-            { value: "starttls", label: "STARTTLS" },
-            { value: "tls", label: "TLS" },
-            { value: "none", label: "Без шифрування" },
-        ],
-        default: "starttls",
     },
     {
         key: "digest.webhookUrl",
         section: "notifications",
         type: "string",
         label: "Адреса вебхука дайджесту",
-        help: "Куди надсилається дайджест як подія. Адреса має починатися з http:// або https://.",
+        help: "Куди надсилається дайджест як подія. Адреса має починатися з http:// або https:// і не містити логіна й пароля.",
         scope: "admin",
         env: "DIGEST_WEBHOOK_URL",
+        envParse: (raw: string) => (URL.canParse(raw) ? new URL(raw).toString() : undefined),
         auditHost: true,
         maxLength: 2000,
-        pattern: HTTP_URL_PATTERN,
+        pattern: DIGEST_WEBHOOK_PATTERN,
         placeholder: "https://hooks.example.com/…",
         default: "",
     },
@@ -1661,7 +1680,7 @@ function buildSchema(field: FieldDef): z.ZodType {
             return z.array(items).max(field.maxItems);
         }
         case "secret":
-            return z.string().trim().min(1).max(field.maxLength);
+            return (field.verbatim ? z.string() : z.string().trim()).min(1).max(field.maxLength);
         case "timezone":
             return z.string().trim().refine(isTimeZone);
         case "time":
@@ -1727,10 +1746,11 @@ function explain(field: FieldDef, code: string | undefined): string {
  * Converts a raw environment string to the field value. Returns undefined when the variable is empty or unusable;
  * the caller then falls through to the default. Validation is the caller's job (see store.ts).
  */
-export function parseEnvValue(field: FieldDef, raw: string): unknown {
+function parseEnvValue(field: FieldDef, raw: string): unknown {
     if (field.envParse) return field.envParse(raw);
     const trimmed = raw.trim();
     if (trimmed === "") return undefined;
+    if (field.type === "secret" && field.verbatim) return raw;
     switch (field.type) {
         case "boolean": {
             const v = trimmed.toLowerCase();
@@ -1752,6 +1772,13 @@ export function parseEnvValue(field: FieldDef, raw: string): unknown {
         default:
             return trimmed;
     }
+}
+
+/** The value a variable gives its field; not `ok` when the variable is unusable or the field's rules refuse it. */
+export function envValueOf(field: FieldDef, raw: string): { ok: true; value: unknown } | { ok: false } {
+    const parsed = parseEnvValue(field, raw);
+    const checked = parsed === undefined ? undefined : parseFieldValue(field, parsed);
+    return checked?.ok ? { ok: true, value: checked.value } : { ok: false };
 }
 
 /** Whether an allowed-value list contains the given value (for consumers that filter by options). */

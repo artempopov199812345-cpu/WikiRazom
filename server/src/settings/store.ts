@@ -25,7 +25,7 @@ import {
     SECTIONS,
     type SettingKey,
     type SettingValue,
-    parseEnvValue,
+    envValueOf,
     parseFieldValue,
 } from "./registry.js";
 
@@ -483,13 +483,12 @@ class SettingsStoreImpl implements SettingsStore {
         const raw = this.env[field.env];
         if (raw === undefined || raw.trim() === "") return { ok: false };
         // An unusable variable is ignored and the default applies. The value itself is never logged (it may be a secret).
-        const parsed = parseEnvValue(field, raw);
-        const checked = parsed === undefined ? null : parseFieldValue(field, parsed);
-        if (!checked || !checked.ok) {
+        const given = envValueOf(field, raw);
+        if (!given.ok) {
             this.warnOnce(`env:${field.key}`, `[settings] змінна ${field.env} не застосована до «${field.key}»: значення некоректне`);
             return { ok: false };
         }
-        return { ok: true, value: checked.value };
+        return given;
     }
 
     private decodeRow(field: FieldDef, stored: unknown): { ok: true; value: unknown } | { ok: false; reason: string } {
@@ -707,9 +706,8 @@ export function settingValue<K extends SettingKey>(key: K): SettingValue<K> {
 function standaloneValue(field: FieldDef, env: NodeJS.ProcessEnv): unknown {
     const raw = field.env ? env[field.env] : undefined;
     if (raw !== undefined && raw.trim() !== "") {
-        const parsed = parseEnvValue(field, raw);
-        const checked = parsed === undefined ? null : parseFieldValue(field, parsed);
-        if (checked?.ok) return checked.value;
+        const given = envValueOf(field, raw);
+        if (given.ok) return given.value;
     }
     return defaultOf(field);
 }

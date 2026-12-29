@@ -37,6 +37,7 @@ import { PageTree } from "./PageTree";
 import { CreatePageModal } from "./CreatePageModal";
 import { SpaceIcon } from "./SpaceIcon";
 import { BrandMark } from "./BrandMark";
+import { NoticeBell } from "./notices/NoticeBell";
 import { useAiPanel, useAiStatus } from "../ai";
 import { useAiFeature, useSettings } from "../settings/SettingsProvider";
 
@@ -185,6 +186,7 @@ export function Sidebar({ onNavigate, onSearch }: { onNavigate: () => void; onSe
                     </Group>
                 </UnstyledButton>
 
+                <NoticeBell />
                 <QuickPreferences />
                 </Group>
                 <UnstyledButton onClick={onSearch} className="search-trigger" aria-label={ui("Пошук (Ctrl+K)","Search (Ctrl+K)")} mt={10} data-tour="search">

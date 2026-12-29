@@ -4,12 +4,13 @@ import { fileURLToPath } from "node:url";
 import { openDb } from "./db.js";
 import { createSettingsStore } from "./settings/index.js";
 import { buildApp } from "./http.js";
-import { Digest, DigestScheduler, digestFromEnv } from "./digest.js";
+import { checkDigestEnv, Digest, digestConfig, digestSchedule, DigestScheduler } from "./digest.js";
 import { setMarkdownPool, warmMarkdownConverter } from "./markdown.js";
 import { setTextPool } from "./text-ops.js";
 import { createStudio } from "./studio.js";
 import { flushSearchIndex } from "./search/indexer.js";
 import { WebhookDispatcher } from "./webhooks.js";
+import { NotificationMailer } from "./notification-mail.js";
 import { markdownPoolFromEnv } from "./workers/markdown-pool.js";
 import { textPoolFromEnv } from "./workers/text-pool.js";
 import { RetentionJob } from "./retention.js";
@@ -75,11 +76,11 @@ async function main(): Promise<void> {
     const studioDir = process.env.STUDIO_DATA_DIR ?? "./data/studio";
     const publicUrl = settings.get("general.publicUrl") || `http://localhost:${PORT}`;
     const studio = process.env.STUDIO === "off" ? undefined : await createStudio({ db, postgresUrl: process.env.DATABASE_URL || undefined, dataDir: studioDir, publicUrl });
-    // Digest settings are validated here: a half-filled channel stops the start instead of failing silently later.
-    const digestSettings = digestFromEnv(process.env);
-    const digest = new Digest(db, digestSettings.config);
-    const scheduler = new DigestScheduler(db, digest, digestSettings.schedule);
+    checkDigestEnv(process.env);
+    const digest = new Digest(db, () => digestConfig(settings));
+    const scheduler = new DigestScheduler(db, digest, () => digestSchedule(settings));
     const dispatcher = new WebhookDispatcher(db);
+    const mailer = new NotificationMailer(db, settings);
     // Retention settings (audit.retentionDays, data.trashRetentionDays) are enforced here: one pass at start, then daily.
     const retention = new RetentionJob(db, settings);
     // Markdown normalization runs on worker threads so that one large page cannot stall every other request.
@@ -98,10 +99,11 @@ async function main(): Promise<void> {
     const app = await buildApp({ localSetup, db, webDist: WEB_DIST, webShellUrl, logger: true, studio, digest, settings });
     dispatcher.start();
     scheduler.start();
+    mailer.start();
     retention.start();
     const channels = digest.channels();
     console.log(
-        `Дайджест: ${channels.length ? channels.join(", ") : "канали не налаштовано"}, день ${digestSettings.schedule.day}, година ${digestSettings.schedule.hour}`,
+        `Дайджест: ${channels.length ? channels.join(", ") : "вимкнено або канали не налаштовано"}, ${settings.get("digest.weekday")}, ${settings.get("digest.time")}`,
     );
 
     let stopping = false;
@@ -120,15 +122,16 @@ async function main(): Promise<void> {
             closeSemantic();
             dispatcher.stop();
             scheduler.stop();
+            mailer.stop();
             // Open studio change streams and agent long polls (up to 25 s each) are requests too: they end now, so the drain
             // below does not sit out its full budget waiting for them.
             studio?.endStreams();
             // app.close() stops accepting connections and waits for in-flight requests; the drain is capped below.
             const drained = await Promise.race([
-                Promise.all([app.close(), dispatcher.idle()]).then(() => true),
+                Promise.all([app.close(), dispatcher.idle(), mailer.idle()]).then(() => true),
                 sleep(SHUTDOWN_DRAIN_MS).then(() => false),
             ]);
-            if (!drained) app.log.warn("не всі запити та доставки webhook завершились за 10 с");
+            if (!drained) app.log.warn("не всі запити, листи та доставки webhook завершились за 10 с");
             await markdownPool?.close();
             await textPool?.close();
             // A purge pass stops after its current batch, so the database closes with no write left running.

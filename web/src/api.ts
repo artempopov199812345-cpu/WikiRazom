@@ -8,6 +8,9 @@ import type {
     DiffLine,
     GroupDto,
     GrantDto,
+    MailMode,
+    MailStatus,
+    NotificationDto,
     PageDto,
     PageMetaDto,
     PrincipalRefDto,
@@ -26,6 +29,7 @@ import type {
     TrashItemDto,
     TreeNode,
     UserDto,
+    WatchTarget,
 } from "../../server/src/contract.js";
 import type { Level } from "../../server/src/types.js";
 
@@ -38,6 +42,9 @@ export type {
     DiffLine,
     GroupDto,
     GrantDto,
+    MailMode,
+    MailStatus,
+    NotificationDto,
     PageDto,
     PageMetaDto,
     PrincipalRefDto,
@@ -54,6 +61,7 @@ export type {
     TrashItemDto,
     TreeNode,
     UserDto,
+    WatchTarget,
     Level,
 };
 
@@ -124,6 +132,18 @@ export interface MyFeedbackDto {
 export interface FeedbackTotalsDto {
     helpful: number;
     notHelpful: number;
+}
+
+/** One page of the notifications, newest first; `next` is the cursor of the following one. */
+export interface NotificationList {
+    items: NotificationDto[];
+    next: string | null;
+}
+
+/** What is mailed to the person. `available` is false while the wiki itself cannot send mail. */
+export interface NotificationMail {
+    mail: MailMode;
+    available: boolean;
 }
 
 /** Acknowledgement of a page. Mirrors server/src/page-acknowledgements.ts. */
@@ -310,6 +330,7 @@ const post = <T>(path: string, body?: unknown) => request<T>("POST", path, body 
 const patch = <T>(path: string, body: unknown) => request<T>("PATCH", path, body);
 const put = <T>(path: string, body: unknown) => request<T>("PUT", path, body);
 const del = (path: string) => request<void>("DELETE", path);
+const watchPath = ({ type, id }: WatchTarget) => `/${type}s/${encodeURIComponent(id)}/watch`;
 
 function proposalQuery(params?: ProposalListQuery): Record<string, QueryValue> | undefined {
     if (!params) return undefined;
@@ -403,8 +424,20 @@ export const api = {
     setAcknowledgement: (pageId: string, input: { statement?: string; audience: AudienceRefDto[] }) =>
         put<AcknowledgementDto>(`/pages/${encodeURIComponent(pageId)}/acknowledgement`, input),
     removeAcknowledgement: (pageId: string) => del(`/pages/${encodeURIComponent(pageId)}/acknowledgement`),
+    /** Asks again those who have not acknowledged; `reminded` leaves out people asked within the last hour. */
+    remindToAcknowledge: (pageId: string) => post<{ reminded: number }>(`/pages/${encodeURIComponent(pageId)}/acknowledgement/remind`).then((r) => r.reminded),
     acknowledge: (pageId: string, version: number) => post<AcknowledgementDto>(`/pages/${encodeURIComponent(pageId)}/acknowledgement/confirm`, { version }),
     relatedPages: (pageId: string, limit = 5) => get<RelatedPageDto[]>(`/pages/${encodeURIComponent(pageId)}/related${query({ limit })}`),
+
+    // ---- notifications (server/src/routes/notifications.ts)
+    listNotifications: (cursor?: string) => get<NotificationList>(`/notifications${query({ cursor })}`),
+    countUnread: () => get<{ unread: number }>("/notifications/count").then((r) => r.unread),
+    /** Answers how many stay unread. */
+    readNotifications: (which: { ids: string[] } | { commentId: string } | { until: string }) => post<{ unread: number }>("/notifications/read", which).then((r) => r.unread),
+    notificationMail: () => get<NotificationMail>("/notifications/mail"),
+    setNotificationMail: (mail: MailMode) => put<void>("/notifications/mail", { mail }),
+    isWatching: (target: WatchTarget) => get<{ watching: boolean }>(watchPath(target)).then((r) => r.watching),
+    setWatching: (target: WatchTarget, on: boolean) => request<{ watching: boolean }>(on ? "PUT" : "DELETE", watchPath(target)).then((r) => r.watching),
 
     // ---- comments
     /** Every comment of the page, oldest first: the server sends up to 200 per request, so the cursor is followed to the end. */

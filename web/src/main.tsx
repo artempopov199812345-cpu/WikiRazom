@@ -33,6 +33,7 @@ import "./styles/print.css";
 import "./styles/space.css";
 import "./styles/onboarding.css";
 import "./styles/proposal-list.css";
+import "./styles/notices.css";
 import "./styles/workspace.css";
 import "./styles/a11y.css"; // last: accessibility overrides win over the feature stylesheets
 // editor.css is not imported here: it ships with the editor chunk (BlockEditor, PagePage) so the login screen does not wait for it.

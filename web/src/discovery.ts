@@ -79,10 +79,8 @@ const limitQuery = (limit?: number, spaceId?: string): string => {
 export const discovery = {
     recentChanges: (limit = 20, spaceId?: string) => call<DiscoveryItem[]>("GET", `/discovery/recent-changes${limitQuery(limit, spaceId)}`),
     recentlyViewed: (limit = 10) => call<ViewedItem[]>("GET", `/discovery/recently-viewed${limitQuery(limit)}`),
-    /** Fire-and-forget: errors are ignored, a missed view only affects "Продовжити читання". */
-    recordView: (pageId: string) => {
-        call<void>("POST", `/discovery/views/${encodeURIComponent(pageId)}`).catch(() => undefined);
-    },
+    /** Never rejects: a missed view only affects "Продовжити читання" and leaves the notifications of the page unread. */
+    recordView: (pageId: string): Promise<void> => call<void>("POST", `/discovery/views/${encodeURIComponent(pageId)}`).catch(() => undefined),
     neighbours: (pageId: string) => call<PageNeighbours>("GET", `/pages/${encodeURIComponent(pageId)}/neighbours`),
 };
 

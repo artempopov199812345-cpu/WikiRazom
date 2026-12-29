@@ -11,6 +11,7 @@ import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
 import { ConfluenceClient } from "../src/import/confluence/client.js";
 import { type ConfluenceImportOptions, importConfluence, type PagePreview, type PageReport } from "../src/import/confluence/run.js";
+import { NO_NOTICES } from "../src/notifications.js";
 import { createServices } from "../src/services.js";
 import { settingsFor } from "../src/settings/store.js";
 import { verifyPassword } from "../src/auth.js";
@@ -34,7 +35,7 @@ let baseUrl: string;
 
 beforeAll(async () => {
     db = await openDb({ pgliteDir: "memory" });
-    svc = createServices(db);
+    svc = createServices(db, NO_NOTICES);
     const id = newId();
     await db.query("INSERT INTO users (id, email, name, password_hash, is_admin) VALUES ($1, $2, $3, $4, TRUE)", [id, "importer@test.local", "Імпорт", await hashPassword("import-pass-123")]);
     admin = { type: "user", id, name: "Імпорт", email: "importer@test.local", isAdmin: true };
@@ -55,7 +56,6 @@ async function runImport(options: Partial<ConfluenceImportOptions> = {}) {
     const summary = await importConfluence({
         client,
         db,
-        services: svc,
         actor: admin,
         select: { spaces: ["DOC"] },
         onPage: (report) => void reports.push(report),
@@ -639,6 +639,27 @@ describe("Confluence import authors, comments and favourites", () => {
             expect([run, summary.favourites]).toEqual([run, 1]);
         }
         expect(await db.query("SELECT user_id FROM favorites WHERE page_id = $1", [page])).toEqual([{ user_id: ids.writer }]);
+    });
+
+    it("carries over who watches the imported pages and spaces, and tells nobody about what it writes", async () => {
+        const id = (await svc.getSpace(admin, "AU")).id;
+        const page = (await svc.getTree(admin, id)).find((n) => n.title === "Авторська")!.id;
+        const retired = await svc.createUser(admin, { email: "retired@au.test", name: "retired", password: "user-pass-12345" });
+        await svc.updateUser(admin, retired.id, { disabled: true });
+        const people = ["writer", "editor", "retired"].map((name): [string, string] => [name, `${name}@au.test`]);
+        const watches = [{ username: "writer", pageId: "au1" }, { username: "writer", pageId: "au1" }, { username: "editor", space: "AU" }, { username: "retired", pageId: "au1" }, { username: "editor", pageId: "missing" }, { username: "editor", space: "ELSE" }];
+        const rows = () => db.query("SELECT user_id, page_id, space_id, active FROM watches ORDER BY space_id NULLS FIRST");
+        const run = async () => (await runImport({ select: { spaces: ["AU"] }, directory: ConfluenceDirectory.parse(directoryExport(people, [], [], [], [], watches)) })).summary.watches;
+        expect(await run()).toBe(2);
+        expect(await rows()).toEqual([
+            { user_id: ids.writer, page_id: page, space_id: null, active: true },
+            { user_id: ids.editor, page_id: null, space_id: id, active: true },
+        ]);
+        // Someone who stopped following here does not start again with the next run.
+        await db.query("UPDATE watches SET active = FALSE WHERE user_id = $1", [ids.writer]);
+        expect(await run()).toBe(0);
+        expect((await rows())[0]).toMatchObject({ active: false });
+        expect(await db.query("SELECT id FROM notifications")).toEqual([]);
     });
 
     it("keeps the author of the revision the import wrote when a later Confluence version became a proposal", async () => {

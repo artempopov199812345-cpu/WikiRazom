@@ -246,9 +246,9 @@ async function touchSession(db: Db, hash: string): Promise<void> {
 
 /**
  * Resolves a session cookie to its user, or null when it is unknown, expired, idle beyond security.sessionIdleHours,
- * or the user is disabled.
+ * or the user is disabled. `active` is false for a request the page sends by itself: it does not extend the idle limit.
  */
-export async function userFromSession(db: Db, token: string | undefined): Promise<Actor | null> {
+export async function userFromSession(db: Db, token: string | undefined, active = true): Promise<Actor | null> {
     if (!token || (process.env.WIKI_REQUIRE_MFA==="1" && !token.startsWith("mfa."))) return null;
     const hash = sha256(token);
     const cache = db.inTx ? undefined : cachesOf(db).sessions;
@@ -266,8 +266,10 @@ export async function userFromSession(db: Db, token: string | undefined): Promis
         cache?.delete(hash);
         return null;
     }
-    if (idleHours > 0) await touchSession(db, hash);
     const actor: Actor = { type: "user", id: row.id, name: row.name, email: row.email, isAdmin: row.is_admin };
+    // Not cached either: the person's own request right after it must still be recorded.
+    if (!active) return actor;
+    if (idleHours > 0) await touchSession(db, hash);
     cache?.set(hash, actor, Math.min(Date.now() + AUTH_RECHECK_MS, Number(row.expires_ms)));
     return actor;
 }

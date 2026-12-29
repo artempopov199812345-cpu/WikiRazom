@@ -45,6 +45,8 @@ interface CommentsPanelProps {
     /** The quote the comment being written is attached to (set by a selection). */
     anchor: PickedQuote | null;
     onAnchorChange: Dispatch<SetStateAction<PickedQuote | null>>;
+    /** A comment a link leads to: its thread is shown even when it is resolved, whatever the filter hides. */
+    linkedId?: string;
     /** Scrolls the article to a comment's quote and marks it. */
     onShowAnchor?: (anchor: CommentAnchor) => void;
 }
@@ -78,6 +80,7 @@ export function CommentsPanel({
     anchor,
     onAnchorChange,
     onShowAnchor,
+    linkedId,
 }: CommentsPanelProps) {
     const ui = useText();
     const me = useMe();
@@ -99,6 +102,13 @@ export function CommentsPanel({
     const openItems = threads.filter((comment) => !comment.resolved);
     const resolvedItems = threads.filter((comment) => comment.resolved);
     const count = total ?? all.length;
+
+    const isLinkedResolved = linkedId !== undefined && resolvedItems.some(({ id }) => id === linkedId || (repliesTo.get(id) ?? []).some((reply) => reply.id === linkedId));
+    useEffect(() => {
+        if (!isLinkedResolved) return;
+        setFilter("all");
+        setResolvedOpen(true);
+    }, [isLinkedResolved, linkedId]);
 
     // Quotes whose text the article no longer holds. The article changes size when its blocks render, resize or load images,
     // so the check runs again on those events (see useArticleTick), not on a timer.

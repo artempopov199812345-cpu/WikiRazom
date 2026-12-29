@@ -4,11 +4,12 @@
  * rules, antivirus and audit apply as for any other change.
  */
 import { maxUploadBytes, pixelSize } from "../../attachments.js";
-import type { Services, SpaceDto } from "../../contract.js";
+import type { Services, SpaceDto, WatchTarget } from "../../contract.js";
 import type { Db } from "../../db.js";
 import { addFavorite } from "../../discovery.js";
+import { importWatches, NO_NOTICES } from "../../notifications.js";
 import { type ImportedAcknowledgement, importAcknowledgements, type ImportedMark } from "../../page-acknowledgements.js";
-import { ANCHOR_QUOTE_MAX, cleanAnchorQuote, MAX_PINNED, MAX_TAG_CHARS } from "../../services.js";
+import { ANCHOR_QUOTE_MAX, cleanAnchorQuote, createServices, MAX_PINNED, MAX_TAG_CHARS } from "../../services.js";
 import { settingsFor } from "../../settings/store.js";
 import { type Actor, AppError, COMMENT_MAX_CHARS, codePointLength, type Level, maxLevel, SPACE_DESCRIPTION_MAX_CHARS, SPACE_NAME_MAX_CHARS } from "../../types.js";
 import { attributeComment, attributePage, joinThread, resolveThread } from "../attribution.js";
@@ -32,7 +33,8 @@ export interface ImportSelection {
 export interface ConfluenceImportOptions {
     client: ConfluenceSource;
     db: Db;
-    services: Services;
+    /** Made here unless given; what an import writes is not news, so its services tell nobody. */
+    services?: Services;
     actor: Actor;
     select: ImportSelection;
     targets?: Readonly<Record<string, string>>;
@@ -107,6 +109,8 @@ export interface ImportSummary {
     comments: number;
     /** With a directory: Confluence favourites of the imported pages that are in the wiki. */
     favourites?: number;
+    /** With a directory: Confluence watches of the imported pages and spaces, added as people's own. */
+    watches?: number;
     /** With a directory: signatures of the imported pages' signature blocks, added as acknowledgements. */
     acknowledgements?: number;
 }
@@ -230,7 +234,7 @@ class ConfluenceImport {
 
     constructor(private readonly options: ConfluenceImportOptions) {
         this.client = options.client;
-        this.services = options.services;
+        this.services = options.services ?? createServices(options.db, NO_NOTICES);
         this.actor = options.actor;
         this.sources = new ImportSources(options.db, confluenceSource(this.client.url("/").href));
         this.dryRun = options.dryRun ?? false;
@@ -257,6 +261,7 @@ class ConfluenceImport {
         await this.uploadFiles();
         await this.writeContent();
         await this.writeFavourites();
+        await this.writeWatches();
         await this.writeAcknowledgements();
         await this.reportRemoved(targets);
         const unknown = [...this.users].filter(([, user]) => user === undefined).map(([key]) => key);
@@ -850,6 +855,29 @@ class ConfluenceImport {
             }
         }
         this.summary.favourites = added;
+    }
+
+    /** With a directory: who watches the imported pages and spaces. Access is checked when they are notified. */
+    private async writeWatches(): Promise<void> {
+        const { directory, db } = this.options;
+        if (!directory || this.dryRun) return;
+        const watches: { userId: string; target: WatchTarget }[] = [];
+        for (const watch of directory.watches) {
+            const target = this.watched(watch);
+            const userId = target && (await this.people!.user({ username: watch.username }));
+            if (userId) watches.push({ userId, target });
+        }
+        this.summary.watches = await importWatches(db, watches);
+    }
+
+    /** What a Confluence watch follows in the wiki; undefined for a page or space this run does not import. */
+    private watched({ pageId, space }: { pageId: string | null; space: string | null }): WatchTarget | undefined {
+        if (pageId === null) {
+            const id = space === null ? undefined : this.spaces.get(space)?.id;
+            return id === undefined ? undefined : { type: "space", id };
+        }
+        const item = this.items.get(pageId);
+        return item && this.live(item) ? { type: "page", id: item.targetId! } : undefined;
     }
 
     /**

@@ -1,0 +1,126 @@
+/* Notifications: the bell with its count, the panel under it and the rows shared with the notifications page. */
+
+.notice-bell {
+    position: relative;
+    overflow: visible;
+}
+
+.nav-count.notice-count {
+    position: absolute;
+    top: -4px;
+    inset-inline-start: 55%;
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    font-size: 10px;
+    line-height: 16px;
+    pointer-events: none;
+}
+
+.notice-panel {
+    display: flex;
+    flex-direction: column;
+    max-height: min(560px, 80dvh);
+    overflow-y: auto;
+}
+
+.notice-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 8px 8px 18px;
+    border-bottom: 1px solid var(--app-border);
+}
+
+.notice-panel .notice-head {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--mantine-color-body);
+}
+
+.notice-all {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--app-text);
+}
+
+.notice-state {
+    padding: 18px;
+}
+
+.notice-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.notice-list > li + li {
+    border-top: 1px solid var(--app-border);
+}
+
+.list-row.notice-row {
+    align-items: flex-start;
+}
+
+.list-row.notice-row.is-unread:not(:hover) {
+    background: var(--app-accent-soft);
+}
+
+.notice-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: grid;
+    gap: 2px;
+}
+
+.notice-text {
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--app-text-muted);
+}
+
+.notice-title {
+    font-size: 14px;
+    font-weight: 550;
+    line-height: 1.35;
+    color: var(--app-text);
+    overflow-wrap: anywhere;
+}
+
+.notice-excerpt {
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--app-text-muted);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+}
+
+.notice-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--app-text-faint);
+}
+
+.notice-dot {
+    flex-shrink: 0;
+    width: 8px;
+    height: 8px;
+    margin-top: 6px;
+    border-radius: 50%;
+    background: var(--app-accent);
+}
+
+.notice-more {
+    display: flex;
+    justify-content: center;
+    padding: 6px 8px 8px;
+    border-top: 1px solid var(--app-border);
+}

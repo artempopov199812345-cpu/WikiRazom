@@ -73,6 +73,7 @@
     "test/web-comment-nested.test.ts",
     "test/web-comment-selection.test.ts",
     "test/web-acknowledgement-bar.test.ts",
+    "test/web-notices.test.ts",
     "test/web-feedback-bar.test.ts",
     "test/web-kpi-spec.test.ts",
     "test/web-login-redirect.test.ts",

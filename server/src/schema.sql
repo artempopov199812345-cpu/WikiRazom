@@ -12,6 +12,8 @@ CREATE TABLE IF NOT EXISTS users (
 );
 -- First-login tour (web/src/components/onboarding): when the person finished or skipped it. NULL until then.
 ALTER TABLE users ADD COLUMN IF NOT EXISTS tour_seen_at TIMESTAMPTZ;
+-- Which notifications also go to the person's mail (server/src/notifications.ts).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS mail_notifications TEXT NOT NULL DEFAULT 'personal' CHECK (mail_notifications IN ('off', 'personal', 'all'));
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -520,3 +522,40 @@ CREATE TABLE IF NOT EXISTS page_templates (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS page_templates_space_idx ON page_templates(space_id);
+
+-- Notifications (server/src/notifications.ts). Who follows a page or a space. A person who stopped keeps a row with
+-- active = FALSE, so that taking part in the page again does not make them follow it again.
+CREATE TABLE IF NOT EXISTS watches (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_id TEXT REFERENCES pages(id) ON DELETE CASCADE,
+    space_id TEXT REFERENCES spaces(id) ON DELETE CASCADE,
+    active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (num_nonnulls(page_id, space_id) = 1)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS watches_page_idx ON watches(page_id, user_id);
+CREATE UNIQUE INDEX IF NOT EXISTS watches_space_idx ON watches(space_id, user_id);
+-- One row per person and event. mail_at is when its mail is due; NULL when there is none to send. changes counts the
+-- events gathered in the row while it was unread.
+CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('mention', 'reply', 'comment', 'update', 'new_page', 'acknowledgement', 'proposal_accepted', 'proposal_rejected')),
+    page_id TEXT REFERENCES pages(id) ON DELETE CASCADE,
+    comment_id TEXT REFERENCES comments(id) ON DELETE CASCADE,
+    proposal_id TEXT REFERENCES proposals(id) ON DELETE CASCADE,
+    actor_type TEXT NOT NULL,
+    actor_id TEXT NOT NULL,
+    changes INTEGER NOT NULL DEFAULT 1,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at TIMESTAMPTZ,
+    mail_at TIMESTAMPTZ,
+    mail_attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notifications_user_idx ON notifications(user_id, updated_at DESC, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS notifications_gathered_idx ON notifications(user_id, page_id, kind) WHERE read_at IS NULL AND kind IN ('update', 'acknowledgement');
+CREATE INDEX IF NOT EXISTS notifications_page_idx ON notifications(page_id, kind);
+CREATE INDEX IF NOT EXISTS notifications_comment_idx ON notifications(comment_id) WHERE comment_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_proposal_idx ON notifications(proposal_id) WHERE proposal_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notifications_mail_idx ON notifications(mail_at) WHERE mail_at IS NOT NULL;

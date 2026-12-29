@@ -27,6 +27,7 @@ import { registerIntegrationRoutes } from "./routes/integrations.js";
 import { registerPageRoutes } from "./routes/pages.js";
 import { registerTemplateRoutes } from "./routes/templates.js";
 import { registerDiscoveryRoutes } from "./routes/discovery.js";
+import { registerNotificationRoutes } from "./routes/notifications.js";
 import { registerPageAcknowledgementRoutes } from "./routes/page-acknowledgements.js";
 import { registerPageFeedbackRoutes } from "./routes/page-feedback.js";
 import { registerPagePreviewRoutes } from "./routes/page-preview.js";
@@ -491,6 +492,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     registerDiscoveryRoutes(app, ctx);
     registerPageFeedbackRoutes(app, ctx);
     registerPageAcknowledgementRoutes(app, ctx);
+    registerNotificationRoutes(app, ctx, settings);
     registerPagePreviewRoutes(app, ctx);
     registerAttachmentRoutes(app, ctx);
     registerAttachmentFromUrlRoutes(app, ctx, settings, opts.attachmentFromUrl);
@@ -700,7 +702,7 @@ async function resolveActor(db: Db, req: FastifyRequest): Promise<Actor | null> 
         const match = /^Bearer\s+(\S+)\s*$/i.exec(header);
         return match ? agentFromToken(db, match[1]) : null;
     }
-    return userFromSession(db, req.cookies[SESSION_COOKIE]);
+    return userFromSession(db, req.cookies[SESSION_COOKIE], !req.routeOptions.config?.automatic);
 }
 
 function codeForStatus(status: number): string {

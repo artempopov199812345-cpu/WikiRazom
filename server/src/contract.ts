@@ -7,6 +7,7 @@
  *   - never returns pages/spaces the actor cannot read (level < "read" = treat as not found).
  * Dates are ISO strings in DTOs.
  */
+import type { NoticeKind } from "./content/notice-text.js";
 import type { Actor, Level } from "./types.js";
 
 /** MCP tools and the minimum level each needs on its target. Token `tools` allowlists pick from these names. */
@@ -248,6 +249,49 @@ export type OpenAttachmentDto = AttachmentDto & { content: FileContent };
 export interface CommentAnchor {
     blockId: string | null;
     quote: string;
+}
+
+/** What is mailed to a person: nothing, what is addressed to them, or every notification. */
+export const MAIL_MODES = ["off", "personal", "all"] as const;
+export type MailMode = (typeof MAIL_MODES)[number];
+
+/** Why the last letter to a person was not sent. */
+export interface MailFailure {
+    at: string;
+    reason: string;
+    code: string | null;
+}
+
+/** What an administrator is told about mail to people: the settings still to be filled in, and the last failure. */
+export interface MailStatus {
+    missing: string[];
+    failure: MailFailure | null;
+}
+
+/** A page or a whole space a person follows. */
+export interface WatchTarget {
+    type: "page" | "space";
+    id: string;
+}
+
+export interface NotificationDto {
+    id: string;
+    kind: NoticeKind;
+    at: string;
+    read: boolean;
+    /** Events gathered in this one while it was unread. */
+    changes: number;
+    actor: { type: "user" | "agent"; id: string; name: string } | null;
+    /** The page, or the proposal for a closed one. */
+    title: string;
+    icon: string;
+    /** Null when the person cannot open the page: only a proposal of their own is still shown then. */
+    pageId: string | null;
+    spaceName: string | null;
+    commentId: string | null;
+    proposalId: string | null;
+    /** The start of the comment, as plain text. */
+    excerpt: string;
 }
 
 export interface CommentDto {

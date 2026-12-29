@@ -44,6 +44,7 @@
     "test/web-comment-nested.test.ts",
     "test/web-comment-selection.test.ts",
     "test/web-acknowledgement-bar.test.ts",
+    "test/web-notices.test.ts",
     "test/web-feedback-bar.test.ts",
     "test/web-home-rules.test.ts",
     "test/web-feed-group-toggle.test.ts",

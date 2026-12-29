@@ -53,7 +53,7 @@ vi.mock("node:dns/promises", async (importOriginal) => {
 import { hashPassword } from "../src/auth.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
-import { buildDigest, Digest, digestFromEnv, DigestScheduler, isoDay, splitForTelegram } from "../src/digest.js";
+import { buildDigest, checkDigestEnv, Digest, DigestScheduler, isoDay, splitForTelegram } from "../src/digest.js";
 import { buildApp } from "../src/http.js";
 import { postBody } from "../src/outbound.js";
 import { sendMail } from "../src/smtp.js";
@@ -763,12 +763,12 @@ describe("digest, Telegram and SMTP (adversarial)", () => {
 
     describe("digest configuration from the environment", () => {
         it("refuses a DIGEST_WEBHOOK_URL that carries credentials (they would be silently dropped)", () => {
-            expect(() => digestFromEnv({ DIGEST_WEBHOOK_URL: "https://hook:secret@example.com/x" } as NodeJS.ProcessEnv)).toThrow();
+            expect(() => checkDigestEnv({ DIGEST_WEBHOOK_URL: "https://hook:secret@example.com/x" } as NodeJS.ProcessEnv)).toThrow();
         });
 
         it("refuses a non-http DIGEST_WEBHOOK_URL", () => {
-            expect(() => digestFromEnv({ DIGEST_WEBHOOK_URL: "gopher://example.com/x" } as NodeJS.ProcessEnv)).toThrow();
-            expect(() => digestFromEnv({ DIGEST_WEBHOOK_URL: "file:///etc/passwd" } as NodeJS.ProcessEnv)).toThrow();
+            expect(() => checkDigestEnv({ DIGEST_WEBHOOK_URL: "gopher://example.com/x" } as NodeJS.ProcessEnv)).toThrow();
+            expect(() => checkDigestEnv({ DIGEST_WEBHOOK_URL: "file:///etc/passwd" } as NodeJS.ProcessEnv)).toThrow();
         });
     });
 

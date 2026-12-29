@@ -31,6 +31,7 @@ import { scheduleIndex, startSearchIndexer } from "./search/indexer.js";
 import { computeLevels, pageChainLevels, type PageNode, pageLevel, type Principals, type SpaceAccess, spaceAccess, spaceAccessMap, spaceAccessWithTrash, spaceCounts, spaceLevel, spacesAccessBatch, readablePagesBatch, toolAllowed } from "./permissions.js";
 import { DEFAULT_PAGE, decodeCursor, MAX_PAGE } from "./cursor.js";
 import { EXCERPT_SOURCE_CHARS, excerptOf } from "./discovery.js";
+import { type NoticePage, type Notices, wikiNotices } from "./notifications.js";
 import { pluralUk } from "./plural.js";
 import type {
     TemplateDto,
@@ -467,6 +468,7 @@ function assertWorkspaceAdmin(a: Actor): void {
 const byOf = (a: Actor): Author => ({ type: a.type, id: a.id });
 const isAuthor = (a: Actor, r: { author_type: string; author_id: string | null }): boolean =>
     r.author_type === a.type && r.author_id === a.id;
+const authorOf = (r: { author_type: string; author_id: string | null }): Author => ({ type: r.author_type === "agent" ? "agent" : "user", id: r.author_id ?? "" });
 
 /** Review interval deadline in epoch ms: (verified_at ?? updated_at) + interval. Null without interval. */
 function reviewDueMs(row: Pick<PageRow, "review_interval_days" | "verified_at" | "updated_at">): number | null {
@@ -1625,6 +1627,9 @@ const fieldsOf = (row: PageRow): PageFields => ({
     ownerId: row.owner_id,
 });
 
+/** A page as notifications see it, with the fields about to be written when they are given. */
+const pageOf = (row: PageRow, fields: PageFields = fieldsOf(row)): NoticePage => ({ id: row.id, spaceId: row.space_id, status: fields.status, title: fields.title, contentMd: fields.contentMd });
+
 async function insertRevision(
     t: Db,
     pageId: string,
@@ -2033,7 +2038,7 @@ export async function spaceExport(db: Db, a: Actor, spaceId: string, batchSize =
     })();
 }
 
-function pageServices(db: Db): Part<
+function pageServices(db: Db, notices: Notices): Part<
     "getPage" | "visiblePageIds" | "createPage" | "updatePage" | "copyPage" | "movePage" | "deletePage" | "listTrash" | "undeletePage" | "verifyPage" | "listStale" | "countStale" | "exportSpace"
 > {
     return {
@@ -2104,9 +2109,11 @@ function pageServices(db: Db): Part<
                 const shown = fileIdsIn(text);
                 const files = (template?.files ?? []).filter((file) => shown.has(file.id));
                 const fileIds = new Map(files.map((file) => [file.id, newId()]));
-                await insertPage(t, db, { ...page, contentMd: relinkCopy(text, new Map(template ? [[template.id, page.id]] : []), fileIds) });
+                const created = { ...page, contentMd: relinkCopy(text, new Map(template ? [[template.id, page.id]] : []), fileIds) };
+                await insertPage(t, db, created);
                 await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: page.id })), byOf(a));
                 await audit(t, a, "page.create", "page", page.id, { spaceId, parentId, title, ...(template ? { templateId: template.id } : {}) });
+                await notices.pageCreated(t, a, created);
             });
             return pageDtoById(db, a, page.id);
         },
@@ -2145,10 +2152,12 @@ function pageServices(db: Db): Part<
                 // Saving without changes must not create a new version.
                 if (JSON.stringify(next) !== JSON.stringify(fieldsOf(cur))) {
                     const version = await writeVersion(t, db, cur, next, byOf(a), i.message ?? "");
+                    await notices.pageChanged(t, a, pageOf(cur), pageOf(cur, next));
                     await audit(t, a, "page.update", "page", id, {
                         fromVersion: cur.version,
                         version,
                         changed: changedKeys(i).filter((k) => k !== "baseVersion" && k !== "message" && k !== "icon" && k !== "cover"),
+                        ...(next.status === cur.status ? {} : { status: next.status }),
                     });
                 }
                 await writeAppearance(t, a, cur, { icon, cover });
@@ -2182,6 +2191,7 @@ function pageServices(db: Db): Part<
                 }
                 const files = await filesOf(t, "page_id", [...pageIds.keys()]);
                 const fileIds = new Map(files.map((file) => [file.id, newId()]));
+                const copies: NewPage[] = [];
                 for (const [pageId, newPageId] of pageIds) {
                     const row = rows.get(pageId)!;
                     const page: NewPage = {
@@ -2199,7 +2209,9 @@ function pageServices(db: Db): Part<
                     };
                     await insertPage(t, db, page);
                     await audit(t, a, "page.create", "page", page.id, { spaceId, parentId: page.parentId, title: page.title, copiedFrom: pageId });
+                    copies.push(page);
                 }
+                await notices.pageCopied(t, a, copies[0], copies.map((page) => page.id));
                 await attachStored(t, spaceId, files.map((file) => ({ ...file, id: fileIds.get(file.id)!, pageId: pageIds.get(file.pageId)! })), byOf(a));
                 await copyDenials(t, a, pageIds, accessPath(view, source), place);
             });
@@ -2502,7 +2514,7 @@ function templateServices(db: Db): Part<"listTemplates" | "getTemplate" | "creat
 // Revisions
 // ---------------------------------------------------------------------------
 
-function revisionServices(db: Db): Part<"listRevisions" | "getRevision" | "diff" | "restoreRevision"> {
+function revisionServices(db: Db, notices: Notices): Part<"listRevisions" | "getRevision" | "diff" | "restoreRevision"> {
     return {
         async listRevisions(a, pageId, i = {}) {
             const s = scope(db, a);
@@ -2544,6 +2556,7 @@ function revisionServices(db: Db): Part<"listRevisions" | "getRevision" | "diff"
                 if (JSON.stringify(target) === JSON.stringify(fieldsOf(cur))) return;
                 const next = await writeVersion(t, db, cur, target, byOf(a), `Відновлено з версії ${version}`);
                 await audit(t, a, "page.restore", "page", pageId, { fromVersion: version, version: next });
+                await notices.pageChanged(t, a, pageOf(cur), pageOf(cur, target));
             });
             return pageDtoById(db, a, pageId);
         },
@@ -2899,7 +2912,7 @@ async function proposalMerge(db: Db, r: ProposalRow): Promise<MergeResult | null
     return mergeResultAsync(base, r.content_md, cur?.content_md ?? "");
 }
 
-function proposalServices(db: Db): Part<
+function proposalServices(db: Db, notices: Notices): Part<
     "createProposal" | "listProposals" | "countProposals" | "getProposal" | "acceptProposal" | "rejectProposal" | "withdrawProposal"
 > {
     return {
@@ -3007,7 +3020,7 @@ function proposalServices(db: Db): Part<
             // Self-approval: the author of a proposal cannot accept it; a second reviewer must.
             if (isAuthor(a, p)) throw forbidden("Автор не може прийняти власну пропозицію");
             const force = i.force === true;
-            const by: Author = { type: p.author_type === "agent" ? "agent" : "user", id: p.author_id ?? "" };
+            const by = authorOf(p);
             const message = `Прийнято пропозицію ${id} (рецензент: ${a.name})`;
             await db.tx(async (t) => {
                 // Lock the proposal first: a concurrent second accept stops here before touching any page.
@@ -3049,7 +3062,9 @@ function proposalServices(db: Db): Part<
                         }
                         if (authorChangedTitle) title = p.title;
                     }
-                    await writeVersion(t, db, page, { ...fieldsOf(page), title, contentMd }, by, message);
+                    const next = { ...fieldsOf(page), title, contentMd };
+                    await writeVersion(t, db, page, next, by, message);
+                    await notices.pageChanged(t, by, pageOf(page), pageOf(page, next), a);
                     resultPageId = page.id;
                 } else {
                     await lockSpaceTree(t, p.space_id);
@@ -3063,7 +3078,7 @@ function proposalServices(db: Db): Part<
                     // edit (permissions.ts, creator-owner), and a human who may only propose must not gain edit this way.
                     // The proposer stays recorded as creator (insertPage below).
                     const owner = a.type === "user" ? a.id : null;
-                    await insertPage(t, db, {
+                    const created: NewPage = {
                         id: resultPageId,
                         spaceId: p.space_id,
                         parentId: p.parent_id,
@@ -3077,10 +3092,13 @@ function proposalServices(db: Db): Part<
                         cover: "",
                         by,
                         message,
-                    });
+                    };
+                    await insertPage(t, db, created);
+                    await notices.pageCreated(t, by, created, a);
                 }
                 await closeProposal(t, id, "accepted", a.id, i.note ?? "", resultPageId);
                 await audit(t, a, "proposal.accept", "proposal", id, { resultPageId, kind: p.kind, forced: force });
+                await notices.proposalClosed(t, a, { id, pageId: resultPageId, author: by }, true);
             });
             return proposalDtoById(db, a, id);
         },
@@ -3091,6 +3109,7 @@ function proposalServices(db: Db): Part<
             await db.tx(async (t) => {
                 await closeProposal(t, p.id, "rejected", a.id, i.note ?? "", null);
                 await audit(t, a, "proposal.reject", "proposal", id, { kind: p.kind });
+                await notices.proposalClosed(t, a, { id, pageId: p.page_id, author: authorOf(p) }, false);
             });
             return proposalDtoById(db, a, id);
         },
@@ -3130,7 +3149,7 @@ function requireCommentText(body: unknown): string {
     return text;
 }
 
-function commentServices(db: Db): Part<"listComments" | "countComments" | "addComment" | "updateComment" | "deleteComment" | "resolveComment"> {
+function commentServices(db: Db, notices: Notices): Part<"listComments" | "countComments" | "addComment" | "updateComment" | "deleteComment" | "resolveComment"> {
     return {
         async countComments(a, pageId) {
             const s = scope(db, a);
@@ -3180,6 +3199,7 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
                 // An answer to a resolved thread opens it again: among the resolved ones nobody would see it.
                 if (thread?.resolved) await t.query("UPDATE comments SET resolved = FALSE WHERE id = $1", [thread.id]);
                 await audit(t, a, "comment.add", "comment", id, { pageId });
+                await notices.commentAdded(t, a, { id, pageId, body: text, thread: thread?.id ?? null });
             });
             return commentDto(s, await commentRow(db, id));
         },
@@ -3196,6 +3216,7 @@ function commentServices(db: Db): Part<"listComments" | "countComments" | "addCo
                 await db.tx(async (t) => {
                     await t.query("UPDATE comments SET body = $2, edited_at = now() WHERE id = $1", [commentId, text]);
                     await audit(t, a, "comment.update", "comment", commentId, { pageId: row.page_id });
+                    await notices.commentChanged(t, a, { id: commentId, pageId: row.page_id, before: row.body, after: text });
                 });
             }
             return commentDto(s, await commentRow(db, commentId));
@@ -3930,16 +3951,17 @@ function webhookServices(db: Db): Part<"listWebhooks" | "createWebhook" | "updat
 // Factory
 // ---------------------------------------------------------------------------
 
-export function createServices(db: Db): Services {
+/** `notices` tells people what happens in the wiki; an import passes NO_NOTICES. */
+export function createServices(db: Db, notices: Notices = wikiNotices): Services {
     // Search indexing runs in the background for this database (search/indexer.ts); the sweep catches up after a restart.
     startSearchIndexer(db);
     return {
         ...spaceServices(db),
-        ...pageServices(db),
+        ...pageServices(db, notices),
         ...templateServices(db),
-        ...revisionServices(db),
-        ...proposalServices(db),
-        ...commentServices(db),
+        ...revisionServices(db, notices),
+        ...proposalServices(db, notices),
+        ...commentServices(db, notices),
         ...attachmentServices(db),
         ...searchServices(db),
         ...grantServices(db),

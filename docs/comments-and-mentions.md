@@ -32,7 +32,7 @@ export writes the name as text. A comment is edited with "@Name" in place of the
 typed by hand, without choosing the person, stays plain text. The list shows names alone, so two people of one name look the
 same in it.
 
-Nobody is notified of a mention or a reply yet.
+A mention and a reply are told to the people they concern ([notifications.md](notifications.md)).
 
 ## Confluence import
 

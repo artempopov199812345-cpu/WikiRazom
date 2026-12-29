@@ -3,7 +3,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import { Button, Modal, Stack, Text, SegmentedControl } from "@mantine/core";
 import { useDisclosure } from "@mantine/hooks";
-import { IconDownload, IconFileText, IconKey, IconPencil, IconPlus, IconTemplate, IconTrash } from "@tabler/icons-react";
+import { IconDownload, IconEyeCheck, IconEyePlus, IconFileText, IconKey, IconPencil, IconPlus, IconTemplate, IconTrash } from "@tabler/icons-react";
 import { api, ApiError, type PageMetaDto, type SpaceDto, type TreeNode } from "../api";
 import { useMe } from "../components/AuthContext";
 import { ActorAvatar } from "../components/ActorAvatar";
@@ -18,6 +18,7 @@ import { PageEmoji } from "../components/page/PageEmoji";
 import { SpaceDiagrams } from "../components/SpaceDiagrams";
 import { SpaceFormModal } from "../components/SpaceFormModal";
 import { useSpaceContext } from "../components/SpaceContext";
+import { useWatching } from "../components/notices/useWatching";
 import { type SpaceHeroTool, SpaceHero } from "../components/space/SpaceHero";
 import { StartHere } from "../components/space/StartHere";
 import { TemplatesModal } from "../components/space/TemplatesModal";
@@ -64,6 +65,7 @@ export function SpacePage() {
     const pagesMeta = useAsync(space ? () => api.getPagesMeta(space.id) : null, [space?.id, treeRev]);
     const metaById = useMemo(() => new Map((pagesMeta.data ?? []).map((meta) => [meta.id, meta])), [pagesMeta.data]);
 
+    const watching = useWatching(space ? { type: "space", id: space.id } : null);
     const [createOpened, createHandlers] = useDisclosure(false);
     const [editOpened, editHandlers] = useDisclosure(false);
     const [permsOpened, permsHandlers] = useDisclosure(false);
@@ -162,6 +164,14 @@ export function SpacePage() {
         </>
     );
     const tools: SpaceHeroTool[] = [];
+    if (watching.state !== undefined) {
+        tools.push({
+            key: "watch",
+            label: watching.state ? ui("Не стежити за новими сторінками", "Stop following new pages") : ui("Стежити за новими сторінками", "Follow new pages"),
+            Icon: watching.state ? IconEyeCheck : IconEyePlus,
+            onClick: () => void watching.toggle(),
+        });
+    }
     if (me.isAdmin) tools.push({ key: "edit", label: ui("Редагувати простір","Edit space"), Icon: IconPencil, onClick: editHandlers.open });
     if (canManagePerms) tools.push({ key: "perms", label: ui("Права доступу","Permissions"), Icon: IconKey, onClick: permsHandlers.open });
     tools.push({ key: "export", label: ui("Експорт простору","Export space"), Icon: IconDownload, onClick:exportHandlers.open, loading:exporting });

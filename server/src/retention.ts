@@ -10,6 +10,7 @@ import { collectBlobs, freeMovedSpace, moveFilesToDisk, sweepFiles } from "./sto
  * Always:
  *   webhook_outbox             delivered rows older than DELIVERED_OUTBOX_DAYS. Each is a copy of an audit row for delivery.
  *   sessions                   rows whose expires_at has passed.
+ *   notifications              those read more than READ_NOTICE_DAYS ago.
  *   files on disk              those nothing has referred to for UNUSED_FILE_DAYS (storage.ts).
  */
 import type { Db } from "./db.js";
@@ -21,6 +22,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export const PURGE_BATCH = 500;
 /** Delivered outbox rows are kept this long. The audit row is the record of the event. */
 export const DELIVERED_OUTBOX_DAYS = 7;
+/** A notification stays this long after it was read. */
+export const READ_NOTICE_DAYS = 90;
 /** Interval between passes while the server runs. */
 export const RETENTION_INTERVAL_MS = DAY_MS;
 
@@ -28,6 +31,7 @@ export interface RetentionResult {
     auditRows: number;
     outboxRows: number;
     sessions: number;
+    notifications: number;
     pages: number;
 }
 
@@ -41,7 +45,7 @@ export async function purgeExpired(db: Db, settings: Settings, opts: { now?: Dat
     const now = opts.now ?? new Date();
     const stop = opts.stop ?? (() => false);
     const daysAgo = (days: number): string => new Date(now.getTime() - days * DAY_MS).toISOString();
-    const result: RetentionResult = { auditRows: 0, outboxRows: 0, sessions: 0, pages: 0 };
+    const result: RetentionResult = { auditRows: 0, outboxRows: 0, sessions: 0, notifications: 0, pages: 0 };
 
     const sessionCutoff = now.toISOString();
     result.sessions = await inBatches(stop, (limit) =>
@@ -57,6 +61,11 @@ export async function purgeExpired(db: Db, settings: Settings, opts: { now?: Dat
             "DELETE FROM webhook_outbox WHERE id IN (SELECT id FROM webhook_outbox WHERE delivered AND created_at < $1::timestamptz ORDER BY id LIMIT $2) RETURNING id",
             [outboxCutoff, limit],
         ),
+    );
+
+    const noticeCutoff = daysAgo(READ_NOTICE_DAYS);
+    result.notifications = await inBatches(stop, (limit) =>
+        db.query("DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE read_at < $1::timestamptz LIMIT $2) RETURNING id", [noticeCutoff, limit]),
     );
 
     const auditDays = settings.get("audit.retentionDays");
@@ -146,9 +155,9 @@ export class RetentionJob {
         const stop = () => this.stopping;
         await this.step(async () => {
             const r = await purgeExpired(this.db, this.settings, { stop });
-            if (r.auditRows + r.outboxRows + r.sessions + r.pages > 0) {
+            if (r.auditRows + r.outboxRows + r.sessions + r.notifications + r.pages > 0) {
                 console.log(
-                    `Очищення за строками зберігання: журнал дій ${r.auditRows}, події вебхуків ${r.outboxRows}, сесії ${r.sessions}, видалені сторінки ${r.pages}`,
+                    `Очищення за строками зберігання: журнал дій ${r.auditRows}, події вебхуків ${r.outboxRows}, сесії ${r.sessions}, прочитані сповіщення ${r.notifications}, видалені сторінки ${r.pages}`,
                 );
             }
         });

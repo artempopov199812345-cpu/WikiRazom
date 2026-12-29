@@ -32,3 +32,12 @@ export function splitMentions(text: string): (string | Person)[] {
     if (end < text.length) parts.push(text.slice(end));
     return parts;
 }
+
+/** Ids of the people a text mentions. */
+export const mentionedIn = (text: string): Set<string> => new Set(splitMentions(text).flatMap((part) => (typeof part === "string" ? [] : [part.id])));
+
+/** A text with each mention as "@Name". */
+export const plainMentions = (text: string): string =>
+    splitMentions(text)
+        .map((part) => (typeof part === "string" ? part : `@${part.name}`))
+        .join("");

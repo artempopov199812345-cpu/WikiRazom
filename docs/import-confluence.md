@@ -221,6 +221,10 @@ SELECT JSON_OBJECT('kind', 'favourite', 'username', m.username, 'pageId', CAST(c
   FROM CONTENT_LABEL cl JOIN LABEL l ON l.LABELID = cl.LABELID JOIN user_mapping m ON m.user_key = cl.OWNER
  WHERE l.NAMESPACE = 'my' AND l.NAME = 'favourite' AND cl.CONTENTID IS NOT NULL
 UNION ALL
+SELECT JSON_OBJECT('kind', 'watch', 'username', m.username, 'pageId', CAST(n.CONTENTID AS CHAR), 'space', s.SPACEKEY)
+  FROM NOTIFICATIONS n JOIN user_mapping m ON m.user_key = n.USERNAME LEFT JOIN SPACES s ON s.SPACEID = n.SPACEID
+ WHERE n.SPACEID IS NULL OR COALESCE(n.CONTENTTYPE, 'page') = 'page' -- a watch on the blog alone is left out
+UNION ALL
 -- Digital Signature app: one record per signature block, kept by Confluence in Bandana.
 SELECT JSON_OBJECT('kind', 'signature', 'value', b.BANDANAVALUE)
   FROM BANDANA b WHERE b.BANDANACONTEXT = '_GLOBAL' AND b.BANDANAKEY LIKE 'signature.%';
@@ -239,6 +243,7 @@ What the import does with it, before any page:
 | A group with members | A group with the same members (an all-users group is the built-in "everyone") |
 | Space permissions | Read from the file instead of JSON-RPC, so no space admin account is needed |
 | User name or key in a restriction or space permission | Matched to its email through the file |
+| A watch on a page or a space, the automatic ones included | The person follows the page, or the new pages of the space ([notifications.md](notifications.md)). Accounts disabled in the wiki are left out, and someone who stopped following in the wiki stays so |
 | A page marked as favourite | The person's own favourite in the wiki, once they can read the page (a space without grants is for admins only) |
 
 An account that is already in the wiki keeps its password; it becomes an administrator when the person was one in
@@ -346,8 +351,7 @@ the admin with "Author in Confluence: name" at the top. A comment the wiki refus
 reported as `comment-skipped` and tried again next run; a comment changed or deleted in Confluence after its import is
 left as it is, and one deleted in the wiki is not added again. Mapping kind `comment`.
 
-Not imported, by decision: page history (Confluence keeps it, and each page links to its original), likes, watches (with
-subscriptions, later), drafts, blog posts, personal spaces, templates, profile pictures.
+Not imported, by decision: page history (Confluence keeps it, and each page links to its original), likes, drafts, blog posts, personal spaces, templates, profile pictures.
 
 ## Repeat runs
 
