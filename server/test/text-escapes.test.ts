@@ -112,6 +112,10 @@ it("reads the words of an escaped text without the backslashes", () => {
     expect(markdownToPlain("Оклад = 600\\*18\\*12/365 і \\_x\\_ та \\# тег")).toBe("Оклад = 600*18*12/365 і _x_ та # тег");
     expect(markdownToPlain("*курсив* і **жирний** \\\\")).toBe("курсив і жирний \\");
     expect(markdownToPlain("Підсумок\\\n\u200b=====")).not.toContain("\u200b");
+    // Characters of the private-use range the reading borrows stay what they were.
+    const own = "\ue000 \ue001\ue02a \ue07f\ue000\ue000";
+    expect(markdownToPlain(`${own} і \\* та *курсив*`)).toBe(`${own} і * та курсив`);
+    expect(markdownToPlain(`\ue000\\*`)).toBe("\ue000*");
     expect(markdownToPlain("Шлях `C:\\new\\*.txt` і\n\n```\na\\*b\n```\n\nдалі \\*")).toBe("Шлях C:\\new\\.txt і a\\b далі *");
 });
 

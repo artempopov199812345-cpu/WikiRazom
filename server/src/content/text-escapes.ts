@@ -57,14 +57,18 @@ const withEscapes = (markdown: string, to: (char: string) => string): string =>
 /** Text of a stored line without the escapes, as the editor shows it. */
 export const unescapedText = (markdown: string): string => withEscapes(markdown, (char) => char);
 
-/** Private-use characters stand for the escaped ones while the text is read. */
+/**
+ * Private-use characters stand for the escaped ones while the text is read: U+E000 plus the character's code. One already
+ * in the text from that range gets U+E000 before it, which no escaped character becomes, so it comes back as it was.
+ */
 const HIDDEN = 0xe000;
-const HIDDEN_CHARS = /[\ue000-\ue07f]/g;
+const HIDDEN_RANGE = /[\ue000-\ue07f]/g;
+const HIDDEN_OR_KEPT = /\ue000([\s\S])|[\ue001-\ue07f]/g;
 
 /** `read` applied to a stored text in which an escaped character is a character of its own, so no mark is read in it. */
 export function readingEscapes(markdown: string, read: (markdown: string) => string): string {
-    const hidden = withEscapes(markdown, (char) => String.fromCharCode(HIDDEN + char.charCodeAt(0)));
-    return read(hidden).replace(HIDDEN_CHARS, (char) => String.fromCharCode(char.charCodeAt(0) - HIDDEN));
+    const hidden = withEscapes(markdown.replace(HIDDEN_RANGE, "\ue000$&"), (char) => String.fromCharCode(HIDDEN + char.charCodeAt(0)));
+    return read(hidden).replace(HIDDEN_OR_KEPT, (char, kept: string | undefined) => kept ?? String.fromCharCode(char.charCodeAt(0) - HIDDEN));
 }
 
 function escapeNodes(nodes: readonly InlineNode[], startsLine: boolean, inLink: boolean): InlineNode[] {

@@ -18,13 +18,19 @@ import { verifyPassword } from "../src/auth.js";
 import { ConfluenceDirectory } from "../src/import/confluence/directory.js";
 import { ConfluenceArchive } from "../src/import/confluence/archive.js";
 import { removeAcknowledgement, setAcknowledgement } from "../src/page-acknowledgements.js";
-import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directoryExport } from "./helpers/confluence-directory.js";
 import { pngOf } from "./helpers/image-fixtures.js";
 import { type Actor, notFound } from "../src/types.js";
 import { FakeConfluence } from "./helpers/confluence-fake.js";
+
+// Reading a file is refused through open, which the test of an unreadable attachment replaces for one path.
+vi.mock("node:fs/promises", async (importOriginal) => {
+    const real = await importOriginal<typeof import("node:fs/promises")>();
+    return { ...real, open: vi.fn(real.open) };
+});
 
 let db: Db;
 let svc: Services;
@@ -825,27 +831,38 @@ describe("Confluence import from a page export", () => {
         expect([node("Закритий план").parentId, node("Під планом").parentId]).toEqual([node("Відкрита основа").id, node("Закритий план").id]);
     });
 
-    // Root reads any folder, so the refusal cannot be reproduced.
-    it.skipIf(process.getuid?.() === 0)("tells a file the import may not read from one Confluence lost", async () => {
-        const archive = ConfluenceArchive.parse(
-            [
-                { kind: "page", id: "6926600", spaceId, space: "XPT", title: "Закрита тека", position: null, version: 1, createdBy: "k-reader", created: "2024-03-27T10:00:00Z", updatedBy: "k-reader", updated: "2024-03-27T10:00:00Z", body: "" },
-                { kind: "attachment", id: "6926601", pageId: "6926600", title: "closed.txt", version: 1, mediaType: "text/plain", fileSize: 4 },
-            ]
-                .map((line) => JSON.stringify(line))
-                .join("\n"),
-            dir,
-        ).over(client);
-        const folder = join(dir, "ver003", "168", "3", spaceId, "100", "176", "6926600");
-        await mkdir(join(folder, "6926601"), { recursive: true });
-        await writeFile(join(folder, "6926601", "1"), "файл");
-        await chmod(folder, 0o000);
+    it("tells a file the import may not read from one Confluence lost, and tries it again on the next run", async () => {
+        const archive = () =>
+            ConfluenceArchive.parse(
+                [
+                    { kind: "page", id: "6926600", spaceId, space: "XPT", title: "Закрита тека", position: null, version: 1, createdBy: "k-reader", created: "2024-03-27T10:00:00Z", updatedBy: "k-reader", updated: "2024-03-27T10:00:00Z", body: "" },
+                    { kind: "attachment", id: "6926601", pageId: "6926600", title: "closed.txt", version: 1, mediaType: "text/plain", fileSize: 4 },
+                ]
+                    .map((line) => JSON.stringify(line))
+                    .join("\n"),
+                dir,
+            ).over(client);
+        // The file is there, so only reading it is refused, as by its own mode or its folder's.
+        const folder = join(dir, "ver003", "168", "3", spaceId, "100", "176", "6926600", "6926601");
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, "1"), "файл");
+        const { open: realOpen } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        const refuse = (code: string) =>
+            vi.mocked(open).mockImplementation(((path: Parameters<typeof realOpen>[0], ...rest: unknown[]) =>
+                String(path) === join(folder, "1") ? Promise.reject(Object.assign(new Error(`${code}: permission denied`), { code })) : (realOpen as (...args: unknown[]) => unknown)(path, ...rest)) as typeof open);
         try {
             const file = { id: "6926601", title: "closed.txt", version: { number: 1 } } as CfAttachment;
-            await expect(archive.download(file, 1000)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("не має права читати") });
+            for (const code of ["EACCES", "EPERM"]) {
+                refuse(code);
+                await expect(archive().download(file, 1000)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("не має права читати") });
+            }
+            const first = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+            expect(first.attachments.refused).toEqual([{ fileName: "closed.txt", reason: expect.stringContaining("не має права читати") }]);
         } finally {
-            await chmod(folder, 0o700);
+            vi.mocked(open).mockImplementation(realOpen);
         }
+        const again = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+        expect(again.attachments).toMatchObject({ imported: 1, refused: [] });
     });
 
     it("finds an exported page chosen by id, and leaves it unchanged on a repeat run", async () => {

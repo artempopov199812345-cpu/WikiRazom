@@ -4,8 +4,7 @@
  * folder. It serves the pages the REST API keeps from the import account: restricted ones it is not allowed to view.
  * Over a client (`over`), the exported pages answer from here and everything else from the REST API.
  */
-import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { readCapped } from "../../routes/attachments-from-url.js";
@@ -185,17 +184,20 @@ export class ConfluenceArchive {
     }
 
     private async download(file: CfAttachment, maxBytes: number): Promise<Buffer> {
-        const path = this.files.get(file.id)!;
-        const size = await stat(path).then(
-            (s) => s.size,
-            (error: NodeJS.ErrnoException) => {
-                // Not a lost file: the import may not read the folder, and the next run tries again.
-                if (error.code === "EACCES" || error.code === "EPERM") throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
-                return undefined;
-            },
-        );
-        if (size === undefined) throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
-        const stream = createReadStream(path);
+        // Opened first, so a file whose folder or own mode forbids reading is told apart before a byte is read.
+        const handle = await open(this.files.get(file.id)!).catch((error: NodeJS.ErrnoException) => {
+            // Not a lost file: the next run tries again once the import may read it.
+            if (error.code === "EACCES" || error.code === "EPERM") throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
+            throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
+        });
+        let size: number;
+        try {
+            size = (await handle.stat()).size;
+        } catch (error) {
+            await handle.close();
+            throw error;
+        }
+        const stream = handle.createReadStream();
         return readCapped({ status: 200, headers: { "content-length": String(size) }, body: stream, destroy: () => stream.destroy() }, maxBytes, new AbortController().signal);
     }
 }

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Writes which proxies in front of the site may name the client: TRUST_PROXY, addresses and subnets comma-separated, "1"
 # for this machine (the same syntax as the server's). From them the client's address is taken out of X-Forwarded-For
-# and the scheme out of X-Forwarded-Proto; from anyone else both are the connection's own.
+# and the scheme out of X-Forwarded-Proto; from anyone else both are the connection's own. As on the server, only the
+# proxy that connects is believed: the client is the address it added last, even one inside a trusted subnet.
 set -eu
 conf=/etc/nginx/conf.d/wikirazom-trust-proxy.conf
 proxies=""
@@ -24,6 +25,6 @@ done
     if [ -n "$proxies" ]; then
         for proxy in $proxies; do echo "set_real_ip_from $proxy;"; done
         echo "real_ip_header X-Forwarded-For;"
-        echo "real_ip_recursive on;"
+        echo "real_ip_recursive off;"
     fi
 } > "$conf"
