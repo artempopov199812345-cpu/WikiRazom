@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { statfs } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import fastifyCookie from "@fastify/cookie";
@@ -79,6 +80,8 @@ export interface BuildAppOptions {
     attachmentFromUrl?: Partial<UrlImportOptions>;
     /** Fairness limits. Defaults come from the environment (see runtimeOptionsFromEnv). */
     runtime?: Partial<RuntimeOptions>;
+    /** Proxies whose X-Forwarded-For and X-Forwarded-Proto are believed, as in TRUST_PROXY (see trustedProxies). Default: the environment. */
+    trustProxy?: string;
 }
 
 export interface RuntimeOptions {
@@ -122,6 +125,19 @@ export function runtimeOptionsFromEnv(env: NodeJS.ProcessEnv = process.env): Run
         agentWritesPerMinute: int(env.AGENT_WRITES_PER_MINUTE, 60),
         agentWriteBurst: int(env.AGENT_WRITE_BURST, 30),
     };
+}
+
+/** Studio's reading of TRUST_PROXY, so the server and Studio believe the same proxies. */
+const studioTrust: { parseTrust(value: string | undefined): unknown; isTrusted(trusted: unknown, address: string): boolean } = createRequire(import.meta.url)("../../studio/lib/util.js");
+
+/**
+ * TRUST_PROXY as Fastify takes it: addresses and subnets of the proxies in front of the server, comma-separated, whose
+ * client address and scheme are believed; "1" or "true" is this machine. Only the peer itself is checked, as in Studio:
+ * the client is the address it added last, and what the client wrote before that is never read.
+ */
+export function trustedProxies(value: string | undefined): ((address: string, hop: number) => boolean) | false {
+    const trusted = studioTrust.parseTrust(value);
+    return trusted ? (address, hop) => hop === 0 && studioTrust.isTrusted(trusted, address) : false;
 }
 
 /** Routes whose cost is high enough to be rate-limited per actor. */
@@ -210,6 +226,7 @@ export async function buildApp(opts: BuildAppOptions): Promise<FastifyInstance> 
     const agentWrites = new TokenBuckets(runtime.agentWriteBurst, runtime.agentWritesPerMinute);
     const app = Fastify({
         logger: opts.logger ? { level: "info", serializers: { req: loggedRequest } } : false,
+        trustProxy: trustedProxies(opts.trustProxy ?? process.env.TRUST_PROXY),
         logController: new RequestLogController(),
         // Browsers and proxies reuse connections for a while; the default 72 s is kept explicit here.
         keepAliveTimeout: 72_000,

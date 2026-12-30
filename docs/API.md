@@ -11,7 +11,7 @@ Lists return plain JSON arrays. `204` responses have no body.
 | --- | --- | --- | --- | --- |
 | GET | /api/health | | `{ok:true}` | — |
 | POST | /api/auth/login | `{email,password}` | `{id,name,email,isAdmin}` + cookie | — |
-| POST | /api/auth/password | `{currentPassword,newPassword}` | 204; 403 for a wrong current password (counts towards the login lock), for agents and where Keycloak sign-in is required. Ends the person's other sessions | changePassword |
+| POST | /api/auth/password | `{currentPassword,newPassword}` | 204; 403 for a wrong current password (counts towards the login lock: of the email at the client's address, and of the account at ten times the limit), for agents and where Keycloak sign-in is required. Ends the person's other sessions | changePassword |
 | POST | /api/auth/logout | | 204 | — |
 | POST | /api/auth/logout-all | | 204 | Усі браузерні сесії поточного користувача вікі |
 | GET | /api/auth/me | | `{id,name,email,isAdmin,tourSeen}` (agents: no `tourSeen`) or 401 | — |

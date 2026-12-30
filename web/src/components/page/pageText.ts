@@ -1,3 +1,4 @@
+import { readingEscapes } from "../../../../server/src/content/text-escapes.js";
 import { documentStats } from "../../editor/textStats.js";
 
 /**
@@ -5,14 +6,16 @@ import { documentStats } from "../../editor/textStats.js";
  * they are not read like prose. Link targets and image paths are dropped, link labels are kept.
  */
 export function markdownToPlainText(markdown: string): string {
-    return markdown
-        .replace(/```[\s\S]*?```/g, " ")
-        .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/<[^>]+>/g, " ")
-        .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
-        .replace(/\[[ xX]\]\s+/g, "")
-        .replace(/[*_~`|#]/g, " ");
+    return readingEscapes(markdown, (text) =>
+        text
+            .replace(/```[\s\S]*?```/g, " ")
+            .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+            .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/^\s{0,3}(#{1,6}|>|[-*+]|\d+[.)])\s+/gm, "")
+            .replace(/\[[ xX]\]\s+/g, "")
+            .replace(/[*_~`|#]/g, " "),
+    );
 }
 
 /** Whole minutes to read the page at 200 words per minute; 0 when the page has no text. */

@@ -92,6 +92,13 @@ describe("text and structure", () => {
         expect(md(html)).toBe("- один\n  - вкладений\n- два продовження\n\n1. перший\n2. другий");
     });
 
+    it("keeps a list the old editor nested beside the items: it belongs to the item before it", () => {
+        expect(md("<ol><li><strong>Каси</strong>:</li><ul><li>Перевірте</li><ol><li>глибше</li></ol></ul>\n<li>Далі</li></ol>")).toBe("1. **Каси**:\n   - Перевірте\n     1. глибше\n2. Далі");
+        expect(md("<ul><ul><li>перший</li></ul><li>другий</li></ul>")).toBe("- перший\n- другий");
+        expect(md("<ul>поза пунктом<li>пункт</li></ul>")).toBe("- поза пунктом\n- пункт");
+        expect(md("<ul>\n<li>один</li>\n<li>два</li>\n</ul>")).toBe("- один\n- два");
+    });
+
     it("renders quotes, rules, preformatted text and layout cells", () => {
         const html =
             "<blockquote><p>цитата</p></blockquote><hr/><pre>x = 1</pre>" +
@@ -213,6 +220,9 @@ describe("tables and tasks", () => {
             `<ac:task><ac:task-id>1</ac:task-id><ac:task-status>${status}</ac:task-status><ac:task-body>${text}${nested}</ac:task-body></ac:task>`;
         const html = `<ac:task-list>${task("complete", "зроблено")}${task("incomplete", "<strong>ні</strong>", `<ac:task-list>${task("complete", "підзадача")}</ac:task-list>`)}</ac:task-list>`;
         expect(md(html)).toBe("- [x] зроблено\n- [ ] **ні**\n- [x] підзадача");
+        expect(md(`<ac:task-list>${task("complete", "перша")}<ac:task-list>${task("incomplete", "поруч")}</ac:task-list>${task("complete", "остання")}</ac:task-list>`)).toBe(
+            "- [x] перша\n- [ ] поруч\n- [x] остання",
+        );
     });
 });
 

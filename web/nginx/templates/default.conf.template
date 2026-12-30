@@ -1,17 +1,19 @@
 # The site container: nginx serves the built SPA files itself and passes everything else (API, MCP, Studio and the
 # pages, whose HTML shell the server answers with its own headers and link cards) to the server.
 # The nginx image fills ${...} from the environment at start: WIKI_SERVER_URL (Dockerfile, docker-compose.yml) and
-# NGINX_LOCAL_RESOLVERS (Docker's DNS, found by the image when NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1).
+# NGINX_LOCAL_RESOLVERS (Docker's DNS, found by the image when NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1). The proxies in front
+# of the site come from TRUST_PROXY (../entrypoint/25-wikirazom-trust-proxy.sh, which defines $wiki_from_proxy).
 
 map $http_upgrade $wiki_connection {
     default upgrade;
     "" "";
 }
 
-# Behind an HTTPS proxy the original scheme is kept; a direct request reports its own.
-map $http_x_forwarded_proto $wiki_forwarded_proto {
-    default $http_x_forwarded_proto;
-    "" $scheme;
+# Behind a trusted HTTPS proxy the original scheme is kept; any other request reports its own.
+map "$wiki_from_proxy:$http_x_forwarded_proto" $wiki_forwarded_proto {
+    default $scheme;
+    "1:https" https;
+    "1:http" http;
 }
 
 server {

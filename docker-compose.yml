@@ -45,6 +45,8 @@ services:
       WIKI_SCAN: ${WIKI_SCAN:-}
       SETTINGS_ENCRYPTION_KEY: ${SETTINGS_ENCRYPTION_KEY:-}
       WEB_SHELL_URL: http://web:8081/index.html
+      # The site container in Docker's private networks: it replaces the client's forwarding headers with what it saw.
+      TRUST_PROXY: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
     volumes:
       - appdata:/app/data
       - files:/app/files
@@ -67,6 +69,7 @@ services:
     restart: unless-stopped
     environment:
       WIKI_SERVER_URL: http://server:3000
+      TRUST_PROXY: ${TRUST_PROXY:-}
     # Порт прив'язано до localhost: назовні його віддає HTTPS-проксі на цьому ж сервері.
     ports:
       - "127.0.0.1:3000:8080"

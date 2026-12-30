@@ -9,7 +9,7 @@ import { hashPassword } from "../src/auth.js";
 import { pixelSize } from "../src/attachments.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
-import { ConfluenceClient } from "../src/import/confluence/client.js";
+import { type CfAttachment, ConfluenceClient } from "../src/import/confluence/client.js";
 import { type ConfluenceImportOptions, importConfluence, type PagePreview, type PageReport } from "../src/import/confluence/run.js";
 import { NO_NOTICES } from "../src/notifications.js";
 import { createServices } from "../src/services.js";
@@ -18,7 +18,7 @@ import { verifyPassword } from "../src/auth.js";
 import { ConfluenceDirectory } from "../src/import/confluence/directory.js";
 import { ConfluenceArchive } from "../src/import/confluence/archive.js";
 import { removeAcknowledgement, setAcknowledgement } from "../src/page-acknowledgements.js";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directoryExport } from "./helpers/confluence-directory.js";
@@ -709,6 +709,7 @@ describe("Confluence import of Digital Signature blocks", () => {
         fake.pages.push(
             { id: "sig1", space: "SIG", title: "Політика з підписом", storage: '<p>Текст політики.</p><ac:structured-macro ac:name="signature"><ac:parameter ac:name="title">Підпис</ac:parameter></ac:structured-macro>' },
             { id: "sig2", space: "SIG", title: "Без підписів", storage: "<p>Новий регламент.</p>" },
+            { id: "sig3", space: "SIG", title: "Список у підписах", storage: "<ul><li>перший</li><li>другий</li></ul>" },
         );
     });
 
@@ -742,6 +743,8 @@ describe("Confluence import of Digital Signature blocks", () => {
         expect((await svc.getPage(admin, page)).contentMd).toBe("Текст політики.");
         const version = (await svc.getPage(admin, page)).version;
         expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Політика з підписом").action).toBe("skipped");
+        // A list comes out of the converter in another form than the wiki stores, and that is no update either.
+        expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Список у підписах").action).toBe("skipped");
         await svc.updatePage(admin, page, { baseVersion: version, contentMd: "Змінено у вікі" });
         expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Політика з підписом").action).toBe("skipped");
         expect((await svc.getPage(admin, page)).contentMd).toBe("Змінено у вікі");
@@ -820,6 +823,29 @@ describe("Confluence import from a page export", () => {
         const tree = await svc.getTree(admin, (await svc.getSpace(admin, "XPT")).id);
         const node = (title: string) => tree.find((n) => n.title === title)!;
         expect([node("Закритий план").parentId, node("Під планом").parentId]).toEqual([node("Відкрита основа").id, node("Закритий план").id]);
+    });
+
+    // Root reads any folder, so the refusal cannot be reproduced.
+    it.skipIf(process.getuid?.() === 0)("tells a file the import may not read from one Confluence lost", async () => {
+        const archive = ConfluenceArchive.parse(
+            [
+                { kind: "page", id: "6926600", spaceId, space: "XPT", title: "Закрита тека", position: null, version: 1, createdBy: "k-reader", created: "2024-03-27T10:00:00Z", updatedBy: "k-reader", updated: "2024-03-27T10:00:00Z", body: "" },
+                { kind: "attachment", id: "6926601", pageId: "6926600", title: "closed.txt", version: 1, mediaType: "text/plain", fileSize: 4 },
+            ]
+                .map((line) => JSON.stringify(line))
+                .join("\n"),
+            dir,
+        ).over(client);
+        const folder = join(dir, "ver003", "168", "3", spaceId, "100", "176", "6926600");
+        await mkdir(join(folder, "6926601"), { recursive: true });
+        await writeFile(join(folder, "6926601", "1"), "файл");
+        await chmod(folder, 0o000);
+        try {
+            const file = { id: "6926601", title: "closed.txt", version: { number: 1 } } as CfAttachment;
+            await expect(archive.download(file, 1000)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("не має права читати") });
+        } finally {
+            await chmod(folder, 0o700);
+        }
     });
 
     it("finds an exported page chosen by id, and leaves it unchanged on a repeat run", async () => {

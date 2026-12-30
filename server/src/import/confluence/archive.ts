@@ -188,7 +188,11 @@ export class ConfluenceArchive {
         const path = this.files.get(file.id)!;
         const size = await stat(path).then(
             (s) => s.size,
-            () => undefined,
+            (error: NodeJS.ErrnoException) => {
+                // Not a lost file: the import may not read the folder, and the next run tries again.
+                if (error.code === "EACCES" || error.code === "EPERM") throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
+                return undefined;
+            },
         );
         if (size === undefined) throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
         const stream = createReadStream(path);

@@ -7,7 +7,6 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
-const net = require("net");
 const zlib = require("zlib");
 const {pipeline} = require("stream");
 
@@ -33,33 +32,18 @@ const ROOT = __dirname;
 
 const MIME = {".woff2": "font/woff2", ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".png": "image/png", ".ico": "image/x-icon", ".json": "application/json", ".webmanifest": "application/manifest+json", ".md": "text/markdown; charset=utf-8"};
 
-/** TRUST_PROXY → net.BlockList довірених проксі або null. «1»/«true» — псевдонім для 127.0.0.1, ::1 (і ::ffff:127.0.0.1) */
-function parseTrust(v) {
-  const items = String(v || "").split(",").map(s => s.trim()).filter(s => s && s !== "0" && s !== "false");
-  if (!items.length) return null;
-  const bl = new net.BlockList();
-  for (const it of items) {
-    if (it === "1" || it === "true") { bl.addAddress("127.0.0.1", "ipv4"); bl.addAddress("::1", "ipv6"); continue; }
-    const [a, bits] = it.split("/"), fam = net.isIP(a);
-    if (!fam) throw new Error(`TRUST_PROXY: «${it}» — не IP-адреса і не підмережа (приклад: 127.0.0.1,172.17.0.1 або 172.16.0.0/12)`);
-    const type = fam === 6 ? "ipv6" : "ipv4";
-    if (bits !== undefined) bl.addSubnet(a, +bits, type); else bl.addAddress(a, type);
-  }
-  return bl;
-}
-
 function createApp(opts = {}) {
   const env = opts.env || process.env;
   const log = opts.log || console;
   const dataDir = path.resolve(opts.dataDir || env.DATA_DIR || path.join(ROOT, "data"));
   const publicDir = path.resolve(opts.publicDir || path.join(ROOT, "public"));
   // TRUST_PROXY: адреси (або підмережі CIDR) проксі через кому, яким дозволено задавати X-Forwarded-*. «1» = лише цей комп'ютер
-  const trusted = parseTrust(env.TRUST_PROXY);
+  const trusted = U.parseTrust(env.TRUST_PROXY);
   let warnedProxy = false;
   const fromProxy = req => {
     if (!trusted) return false;
-    const a = String(req.socket.remoteAddress || "").replace(/^::ffff:(?=\d+\.)/, ""), fam = net.isIP(a);
-    if (fam && trusted.check(a, fam === 6 ? "ipv6" : "ipv4")) return true;
+    if (U.isTrusted(trusted, req.socket.remoteAddress)) return true;
+    const a = req.socket.remoteAddress;
     if (!warnedProxy && req.headers["x-forwarded-for"]) { warnedProxy = true; log.log(`[studio] X-Forwarded-For від адреси ${a}, якої немає в TRUST_PROXY: заголовок проігноровано. Якщо це ваш проксі (або шлюз Docker) — додайте адресу в TRUST_PROXY`); }
     return false;
   };

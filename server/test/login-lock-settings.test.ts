@@ -34,8 +34,8 @@ async function addUser(email: string, password: string, isAdmin: boolean): Promi
     ]);
 }
 
-function login(email: string, password: string) {
-    return app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password } });
+function login(email: string, password: string, remoteAddress = "127.0.0.1") {
+    return app.inject({ method: "POST", url: "/api/auth/login", payload: { email, password }, remoteAddress });
 }
 
 function patchSettings(values: Record<string, unknown>) {
@@ -81,6 +81,25 @@ describe("login lock follows the security settings", () => {
         expect(locked.statusCode).toBe(429);
         expect(locked.headers["retry-after"]).toBe("120");
         expect(locked.json().error.message).toContain("2 хвилини");
+    });
+
+    it("locks the attempts from one address only: the owner signs in from another one meanwhile", async () => {
+        expect((await patchSettings({ "security.loginMaxFailures": 3, "security.loginLockMinutes": 15 })).statusCode).toBe(200);
+        const email = await freshUser();
+        for (let n = 0; n < 3; n++) expect((await login(email, "wrong-password", "203.0.113.7")).statusCode).toBe(401);
+        expect((await login(email, USER_PASSWORD, "203.0.113.7")).statusCode).toBe(429);
+        expect((await login(email, USER_PASSWORD, "198.51.100.2")).statusCode).toBe(200);
+        // A right password clears only its own address.
+        expect((await login(email, USER_PASSWORD, "203.0.113.7")).statusCode).toBe(429);
+    });
+
+    it("locks the account itself when guesses come from many addresses, at ten times the limit", async () => {
+        expect((await patchSettings({ "security.loginMaxFailures": 3, "security.loginLockMinutes": 15 })).statusCode).toBe(200);
+        const email = await freshUser();
+        for (let n = 0; n < 29; n++) expect((await login(email, "wrong-password", `203.0.113.${n}`)).statusCode).toBe(401);
+        expect((await login(email, USER_PASSWORD, "198.51.100.9")).statusCode).toBe(200);
+        for (let n = 0; n < 30; n++) expect((await login(email, "wrong-password", `203.0.113.${n + 100}`)).statusCode).toBe(401);
+        expect((await login(email, USER_PASSWORD, "198.51.100.10")).statusCode).toBe(429);
     });
 
     it("applies a raised limit to the very next attempt, without a restart", async () => {

@@ -9,6 +9,7 @@
  */
 import { COLOR_END, type Colors, colorRuns, colorTag, cssColors, hasColor, plainColors } from "./colors.js";
 import { storedTags } from "./literal-tags.js";
+import { escapedText, type TextPlace } from "./text-escapes.js";
 import { type InlineNode, inlineNodes, LINE_BREAK, mapInline, type MarkdownBlock, runsOf } from "./model.js";
 
 export const UNDERLINE = "<u>";
@@ -19,17 +20,20 @@ export function plainTags(markdown: string): string {
     return plainColors(markdown).replace(/<\/?u>/g, "");
 }
 
-/** A serializer that keeps colours and underline: their tags go around the text as text of their own, which `serialize` writes as it is. */
+/**
+ * A serializer that keeps colours and underline: their tags go around the text as text of their own, which `serialize`
+ * writes as it is. The text itself is escaped first (text-escapes.ts).
+ */
 export function withInlineTags<T extends MarkdownBlock>(serialize: (blocks: T[]) => string): (blocks: T[]) => string {
     const tagged = (block: T): T => {
-        const own = mapInline(block, tagContent);
+        const own = mapInline(block, (content, cell) => tagContent(content, { startsLine: cell === undefined && block.type !== "heading", quote: block.type === "quote" }));
         return block.children?.length ? { ...own, children: (block.children as T[]).map(tagged) } : own;
     };
     return (blocks) => serialize(blocks.map(tagged));
 }
 
-function tagContent(content: unknown): unknown {
-    const nodes = withoutLeadingSpace(spacesApart(storedTags(inlineNodes(content))));
+function tagContent(content: unknown, place: TextPlace): unknown {
+    const nodes = escapedText(withoutLeadingSpace(spacesApart(storedTags(inlineNodes(content)))), place);
     const runs = colorRuns(nodes).map(({ colors, nodes: colored }) => ({ colors, parts: runsOf(colored, isUnderlined, Object.is) }));
     if (!runs.some(({ colors, parts }) => hasColor(colors) || parts.some((part) => part.value))) return nodes;
     return runs.flatMap(({ colors, parts }) => {

@@ -17,6 +17,7 @@ ENV WIKI_SERVER_URL=http://server:3000 \
     NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1
 COPY web/nginx/templates/ /etc/nginx/templates/
 COPY web/nginx/wikirazom/ /etc/nginx/wikirazom/
+COPY --chmod=755 web/nginx/entrypoint/ /docker-entrypoint.d/
 COPY --from=build /app/web/dist /usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
