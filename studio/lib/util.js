@@ -3,6 +3,7 @@ const crypto = require("crypto");
 const zlib = require("zlib");
 const fs = require("fs");
 const path = require("path");
+const net = require("net");
 
 const SEG = /^(?!\.\.?$)(?!(?:__proto__|constructor|prototype)$)[A-Za-z0-9_\-.~:@+]{1,200}$/;
 
@@ -153,4 +154,25 @@ function parseCookies(header) {
   return out;
 }
 
-module.exports = {SEG, HttpError, httpErr, parsePath, projectOf, isObj, clone, checkShape, now, uid, sha256, safeEq, mergeDeep, colorOf, readBody, readJson, send, accepts, freeBytes, writeJsonAtomic, readJsonSafe, parseCookies};
+/** TRUST_PROXY → net.BlockList довірених проксі або null. «1»/«true» — псевдонім для 127.0.0.1, ::1 (і ::ffff:127.0.0.1) */
+function parseTrust(v) {
+  const items = String(v || "").split(",").map(s => s.trim()).filter(s => s && s !== "0" && s !== "false");
+  if (!items.length) return null;
+  const bl = new net.BlockList();
+  for (const it of items) {
+    if (it === "1" || it === "true") { bl.addAddress("127.0.0.1", "ipv4"); bl.addAddress("::1", "ipv6"); continue; }
+    const [a, bits] = it.split("/"), fam = net.isIP(a);
+    if (!fam) throw new Error(`TRUST_PROXY: «${it}» — не IP-адреса і не підмережа (приклад: 127.0.0.1,172.17.0.1 або 172.16.0.0/12)`);
+    const type = fam === 6 ? "ipv6" : "ipv4";
+    if (bits !== undefined) bl.addSubnet(a, +bits, type); else bl.addAddress(a, type);
+  }
+  return bl;
+}
+
+/** Чи з’єднання прийшло від проксі зі списку parseTrust (IPv4 у вигляді ::ffff:… теж) */
+function isTrusted(trusted, address) {
+  const a = String(address || "").replace(/^::ffff:(?=\d+\.)/, ""), fam = net.isIP(a);
+  return !!trusted && !!fam && trusted.check(a, fam === 6 ? "ipv6" : "ipv4");
+}
+
+module.exports = {SEG, parseTrust, isTrusted, HttpError, httpErr, parsePath, projectOf, isObj, clone, checkShape, now, uid, sha256, safeEq, mergeDeep, colorOf, readBody, readJson, send, accepts, freeBytes, writeJsonAtomic, readJsonSafe, parseCookies};

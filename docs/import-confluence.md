@@ -65,7 +65,7 @@ CONFLUENCE_USER=… CONFLUENCE_PASSWORD=… npm run import:confluence -w server 
 | `--report` | JSON Lines report, one line per page (below) |
 | `--source-note` | Put a `> [!NOTE]` line with the original URL at the top of each page (same as the Google Drive import). Off by default |
 | `--recreate-deleted` | Create again the pages imported before and deleted in WikiRazom since |
-| `--reconvert` | Convert again the pages unchanged in Confluence and not edited in WikiRazom, after the conversion improved (a new macro converter, say); a page whose text comes out the same keeps its version |
+| `--reconvert` | Convert again the pages unchanged in Confluence and not edited in WikiRazom, after the conversion improved (a new macro converter, say); a page whose text comes out the same keeps its version and is reported as skipped |
 | `--retry-refused` | Try again the files the wiki refused before (type, size, antivirus), for instance after an admin allowed the type or raised the size limit |
 | `--concurrency` | Requests to Confluence at once, default 4 |
 
@@ -93,7 +93,7 @@ jsdom) and turned into Markdown, then passed through `normalizeMarkdown` so the 
 
 | Storage | Markdown |
 |---|---|
-| `h1`–`h6`, `p`, `strong`/`em`/`code`/`s`, `ul`/`ol`/`li`, `blockquote`, `hr`, `br` | Same constructs. `h1` becomes `##`: the page title is the top heading |
+| `h1`–`h6`, `p`, `strong`/`em`/`code`/`s`, `ul`/`ol`/`li`, `blockquote`, `hr`, `br` | Same constructs. `h1` becomes `##`: the page title is the top heading. A list the old editor left between the items of another one goes under the item before it |
 | `pre`, `code` and `noformat` macros (CDATA body, `language` parameter) | Fenced code block |
 | `table` | GFM table, its first row the header; a cell is one line. With `colspan`/`rowspan` or a cell fill it becomes an [HTML table](colours-and-merged-cells.md) that keeps the merged cells, the fills and the line breaks. Lists, nested tables and other blocks in a cell become lines of text; the page gets a `table-flattened` warning |
 | `color` and `background-color` of a `style` | [Coloured text](colours-and-merged-cells.md) in the nearest colour of the wiki's palette. Shades that are nearly black, white or grey, which pasting leaves on ordinary text, are dropped |
@@ -309,7 +309,8 @@ SELECT JSON_OBJECT('kind', 'comment', 'id', CAST(f.CONTENTID AS CHAR), 'pageId',
 ```
 
 A file is read from `ver003/<space>/<page>/<attachment id>/<version>`, where the space and page folders are Confluence's
-hashed layout of their ids; a file gone from the disk is reported as missing, as from the API.
+hashed layout of their ids; a file gone from the disk is reported as missing, as from the API. A file in a folder the import
+may not read is reported as such and tried again on the next run: give the import read access to the folder (its owner's group, say).
 
 ### Authors and dates
 

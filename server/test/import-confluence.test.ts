@@ -9,7 +9,7 @@ import { hashPassword } from "../src/auth.js";
 import { pixelSize } from "../src/attachments.js";
 import type { Services } from "../src/contract.js";
 import { type Db, newId, openDb } from "../src/db.js";
-import { ConfluenceClient } from "../src/import/confluence/client.js";
+import { type CfAttachment, ConfluenceClient } from "../src/import/confluence/client.js";
 import { type ConfluenceImportOptions, importConfluence, type PagePreview, type PageReport } from "../src/import/confluence/run.js";
 import { NO_NOTICES } from "../src/notifications.js";
 import { createServices } from "../src/services.js";
@@ -18,13 +18,19 @@ import { verifyPassword } from "../src/auth.js";
 import { ConfluenceDirectory } from "../src/import/confluence/directory.js";
 import { ConfluenceArchive } from "../src/import/confluence/archive.js";
 import { removeAcknowledgement, setAcknowledgement } from "../src/page-acknowledgements.js";
-import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { directoryExport } from "./helpers/confluence-directory.js";
 import { pngOf } from "./helpers/image-fixtures.js";
 import { type Actor, notFound } from "../src/types.js";
 import { FakeConfluence } from "./helpers/confluence-fake.js";
+
+// Reading a file is refused through open, which the test of an unreadable attachment replaces for one path.
+vi.mock("node:fs/promises", async (importOriginal) => {
+    const real = await importOriginal<typeof import("node:fs/promises")>();
+    return { ...real, open: vi.fn(real.open) };
+});
 
 let db: Db;
 let svc: Services;
@@ -709,6 +715,7 @@ describe("Confluence import of Digital Signature blocks", () => {
         fake.pages.push(
             { id: "sig1", space: "SIG", title: "Політика з підписом", storage: '<p>Текст політики.</p><ac:structured-macro ac:name="signature"><ac:parameter ac:name="title">Підпис</ac:parameter></ac:structured-macro>' },
             { id: "sig2", space: "SIG", title: "Без підписів", storage: "<p>Новий регламент.</p>" },
+            { id: "sig3", space: "SIG", title: "Список у підписах", storage: "<ul><li>перший</li><li>другий</li></ul>" },
         );
     });
 
@@ -742,6 +749,8 @@ describe("Confluence import of Digital Signature blocks", () => {
         expect((await svc.getPage(admin, page)).contentMd).toBe("Текст політики.");
         const version = (await svc.getPage(admin, page)).version;
         expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Політика з підписом").action).toBe("skipped");
+        // A list comes out of the converter in another form than the wiki stores, and that is no update either.
+        expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Список у підписах").action).toBe("skipped");
         await svc.updatePage(admin, page, { baseVersion: version, contentMd: "Змінено у вікі" });
         expect((await runImport({ select: { spaces: ["SIG"] }, reconvert: true })).byTitle("Політика з підписом").action).toBe("skipped");
         expect((await svc.getPage(admin, page)).contentMd).toBe("Змінено у вікі");
@@ -820,6 +829,85 @@ describe("Confluence import from a page export", () => {
         const tree = await svc.getTree(admin, (await svc.getSpace(admin, "XPT")).id);
         const node = (title: string) => tree.find((n) => n.title === title)!;
         expect([node("Закритий план").parentId, node("Під планом").parentId]).toEqual([node("Відкрита основа").id, node("Закритий план").id]);
+    });
+
+    const planFile = { id: fileId, title: "plan.txt", version: { number: 2 } } as CfAttachment;
+
+    it.each(["ENOENT", "ENOTDIR"])("лише відсутність файлу або каталогу дає 404 (%s)", async (code) => {
+        vi.mocked(open).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+        await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it.each(["EIO", "EMFILE", "ENFILE"])("зберігає тимчасову помилку відкриття %s для повторної спроби", async (code) => {
+        const error = Object.assign(new Error("private/path"), { code });
+        vi.mocked(open).mockRejectedValueOnce(error);
+        await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({
+            status: 503, message: expect.stringContaining(code),
+        });
+    });
+
+    it.each(["stat", "stream"])("обробляє відмову після відкриття на етапі %s і закриває файл", async (stage) => {
+        const handle = await open(join(dir, "ver003", "168", "3", spaceId, "141", "176", pageId, fileId, "2"));
+        const error = Object.assign(new Error("private/path"), { code: "EACCES" });
+        if (stage === "stat") vi.spyOn(handle, "stat").mockRejectedValueOnce(error);
+        else {
+            const create = handle.createReadStream.bind(handle);
+            vi.spyOn(handle, "createReadStream").mockImplementationOnce(() => {
+                const stream = create();
+                queueMicrotask(() => stream.destroy(error));
+                return stream;
+            });
+        }
+        vi.mocked(open).mockResolvedValueOnce(handle);
+        try {
+            await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({
+                status: 403, message: expect.not.stringContaining("private/path"),
+            });
+            expect(handle.fd).toBe(-1);
+        } finally {
+            await handle.close();
+        }
+    });
+
+    it("зберігає обмеження розміру вкладень архіву", async () => {
+        await expect(exported().over(client).download(planFile, 1)).rejects.toMatchObject({ status: 413 });
+    });
+
+    it("повторює імпорт після відмови в доступі й тимчасової помилки диска", async () => {
+        const archive = () =>
+            ConfluenceArchive.parse(
+                [
+                    { kind: "page", id: "6926600", spaceId, space: "XPT", title: "Закрита тека", position: null, version: 1, createdBy: "k-reader", created: "2024-03-27T10:00:00Z", updatedBy: "k-reader", updated: "2024-03-27T10:00:00Z", body: "" },
+                    { kind: "attachment", id: "6926601", pageId: "6926600", title: "closed.txt", version: 1, mediaType: "text/plain", fileSize: 4 },
+                ]
+                    .map((line) => JSON.stringify(line))
+                    .join("\n"),
+                dir,
+            ).over(client);
+        // The file is there, so only reading it is refused, as by its own mode or its folder's.
+        const folder = join(dir, "ver003", "168", "3", spaceId, "100", "176", "6926600", "6926601");
+        await mkdir(folder, { recursive: true });
+        await writeFile(join(folder, "1"), "файл");
+        const { open: realOpen } = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+        const refuse = (code: string) =>
+            vi.mocked(open).mockImplementation(((path: Parameters<typeof realOpen>[0], ...rest: unknown[]) =>
+                String(path) === join(folder, "1") ? Promise.reject(Object.assign(new Error(`${code}: permission denied`), { code })) : (realOpen as (...args: unknown[]) => unknown)(path, ...rest)) as typeof open);
+        try {
+            const file = { id: "6926601", title: "closed.txt", version: { number: 1 } } as CfAttachment;
+            for (const code of ["EACCES", "EPERM"]) {
+                refuse(code);
+                await expect(archive().download(file, 1000)).rejects.toMatchObject({ status: 403, message: expect.stringContaining("не має права читати") });
+            }
+            const first = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+            expect(first.attachments.refused).toEqual([{ fileName: "closed.txt", reason: expect.stringContaining("не має права читати") }]);
+            refuse("EIO");
+            const retry = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+            expect(retry.attachments.refused).toEqual([{ fileName: "closed.txt", reason: expect.stringContaining("EIO") }]);
+        } finally {
+            vi.mocked(open).mockImplementation(realOpen);
+        }
+        const again = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+        expect(again.attachments).toMatchObject({ imported: 1, refused: [] });
     });
 
     it("finds an exported page chosen by id, and leaves it unchanged on a repeat run", async () => {

@@ -5,16 +5,19 @@
  */
 
 import { plainTags } from "../../../../server/src/content/inline-tags.js";
+import { readingEscapes } from "../../../../server/src/content/text-escapes.js";
 
 /** Shorter fragments such as "і" or "так" would match too many blocks, so they are not used to mark. */
 export const MIN_MATCH_LENGTH = 4;
 
-/** Text a rendered block shows: Markdown markup is dropped. */
+/** Text a rendered block shows: Markdown markup is dropped, an escaped character is kept. */
 export function plainText(line: string): string {
-    return plainTags(line)
-        .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
-        .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-        .replace(/[*_`~|]+/g, " ");
+    return readingEscapes(line, (text) =>
+        plainTags(text)
+            .replace(/^\s*(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)/, "")
+            .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+            .replace(/[*_`~|]+/g, " "),
+    );
 }
 
 export function normalize(text: string): string {

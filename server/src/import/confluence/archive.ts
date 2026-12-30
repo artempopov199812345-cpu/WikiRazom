@@ -4,8 +4,7 @@
  * folder. It serves the pages the REST API keeps from the import account: restricted ones it is not allowed to view.
  * Over a client (`over`), the exported pages answer from here and everything else from the REST API.
  */
-import { createReadStream } from "node:fs";
-import { readFile, stat } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { readCapped } from "../../routes/attachments-from-url.js";
@@ -185,13 +184,31 @@ export class ConfluenceArchive {
     }
 
     private async download(file: CfAttachment, maxBytes: number): Promise<Buffer> {
-        const path = this.files.get(file.id)!;
-        const size = await stat(path).then(
-            (s) => s.size,
-            () => undefined,
-        );
-        if (size === undefined) throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
-        const stream = createReadStream(path);
-        return readCapped({ status: 200, headers: { "content-length": String(size) }, body: stream, destroy: () => stream.destroy() }, maxBytes, new AbortController().signal);
+        try {
+            const handle = await open(this.files.get(file.id)!);
+            try {
+                const { size } = await handle.stat();
+                const stream = handle.createReadStream();
+                return await readCapped(
+                    { status: 200, headers: { "content-length": String(size) }, body: stream, destroy: () => stream.destroy() },
+                    maxBytes,
+                    new AbortController().signal,
+                );
+            } finally {
+                await handle.close();
+            }
+        } catch (error) {
+            if (!(error instanceof Error) || !("code" in error)) throw error;
+            const { code } = error;
+            if (code === "EACCES" || code === "EPERM") {
+                throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
+            }
+            // Імпорт запам’ятовує 404 і не повторює спробу для незміненої версії.
+            if (code === "ENOENT" || code === "ENOTDIR") throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
+            if (typeof code === "string" && /^E[A-Z0-9]+$/.test(code)) {
+                throw new ConfluenceError(503, file.title, `не вдалося прочитати файл на диску Confluence (${code})`);
+            }
+            throw error;
+        }
     }
 }

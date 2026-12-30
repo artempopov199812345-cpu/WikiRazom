@@ -94,6 +94,8 @@ jobs:
           curl -fsS "$PUBLIC_URL/api/health"
           docker compose exec -T postgres psql -U wikirazom -Atc 'SELECT count(*) FROM users WHERE is_admin' | grep -x 1
           docker compose down -v
+      - name: Перевірити заголовки проксі в nginx сайту
+        run: bash web/nginx/check-trust-proxy.sh
       - name: Перевірити оновлення інсталяції з одним контейнером app
         run: |
           set -o pipefail

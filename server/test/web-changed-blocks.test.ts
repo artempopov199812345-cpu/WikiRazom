@@ -10,6 +10,11 @@ describe("addedNeedles: the visible text of each added line", () => {
         ]);
     });
 
+    it("keeps an escaped character, which the block shows", () => {
+        expect(addedNeedles(["Оклад = 600\\*18\\*12 і *курсив*"])).toEqual(["оклад = 600*18*12 і курсив"]);
+        expect(addedNeedles(["Значок \ue02a поруч із \\*"])).toEqual(["значок \ue02a поруч із *"]);
+    });
+
     it("leaves out lines shorter than the minimum, which would mark too many blocks", () => {
         expect(MIN_MATCH_LENGTH).toBe(4);
         expect(addedNeedles(["і", "так", "мова"])).toEqual(["мова"]);

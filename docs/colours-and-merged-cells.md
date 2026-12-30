@@ -67,3 +67,13 @@ BlockNote leaves out: collapsible blocks, tables (`content/tables.ts`), colours 
 
 `<u>` or `<span …>` without a counterpart, or typed in the editor as text, is stored as `&lt;u>` and shown as `<u>`
 (`server/src/content/literal-tags.ts`). Taken for a tag, it would underline the rest of the page.
+
+## Marks as text
+
+Text that Markdown would read as marks is stored with a backslash before the character
+(`server/src/content/text-escapes.ts`): `600\*18\*12/365`, `\_\_init\_\_`, `` \`code\` ``, `1\. ` or `\- ` at the start
+of a line. A line of `=` after a line break gets a zero-width space before it, as `=` has no escape. Read back unescaped, a formula would turn italic and a numbered line into a list on the next save. Only
+what the editor's parser would take for a mark is escaped: `2 * 3`, `snake_case` and `~5` stay as they are. The
+callout marker of a quote (`> [!NOTE]`) and code are left alone. Search, previews, headings and reading time read the
+text without the backslashes. An imported page whose text was once read as marks gets it back on an import with
+`--reconvert`.

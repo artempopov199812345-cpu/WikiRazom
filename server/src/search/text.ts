@@ -8,6 +8,7 @@
  */
 import { plainTags } from "../content/inline-tags.js";
 import { plainImages } from "../content/images.js";
+import { readingEscapes } from "../content/text-escapes.js";
 
 // ---------------------------------------------------------------------------
 // Normalization
@@ -436,7 +437,10 @@ export function translit(input: string, direction: "toLatin" | "toCyrillic" = "t
  * ("> [!WARNING]") and the bodies of chart, mermaid and math blocks are left out. A kpi block keeps its words.
  */
 export function markdownToPlain(markdown: string): string {
-    const src = typeof markdown === "string" ? markdown : "";
+    return readingEscapes(typeof markdown === "string" ? markdown : "", marksToPlain);
+}
+
+function marksToPlain(src: string): string {
     // Links and tags are handled by linear scans: the regular expressions for them rescan the rest of the text at
     // every "[" or "<", which is quadratic on hostile input (a 100 KB page of "[" took seconds).
     const text = dropTags(replaceLinks(plainTags(plainImages(dropFenceBodies(src))).replace(CALLOUT_MARKER_RE, "").replace(/```[^\n]*/g, " ")))

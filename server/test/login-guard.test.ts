@@ -6,7 +6,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { type Db, openDb } from "../src/db.js";
 import { buildApp } from "../src/http.js";
-import { cookieSecureFlag, LoginGuard } from "../src/routes/auth.js";
+import { attemptKey, cookieSecureFlag, LoginGuard } from "../src/routes/auth.js";
 
 const WINDOW_MS = 15 * 60_000;
 
@@ -57,7 +57,7 @@ describe("LoginGuard: bounded map", () => {
         for (let i = 0; i < 10_000; i++) {
             expect(guard.recordFailure(`flood${i}@guard.test`)).toBe(true);
         }
-        expect(guard.trackedEmails).toBeLessThanOrEqual(100);
+        expect(guard.trackedKeys).toBeLessThanOrEqual(100);
     });
 
     it("a flood of other addresses cannot clear an active lock, even when the locked email is the oldest", () => {
@@ -73,7 +73,7 @@ describe("LoginGuard: bounded map", () => {
         const guard = new LoginGuard(3, clock.now);
         for (const email of ["a@guard.test", "b@guard.test", "c@guard.test"]) failMany(guard, email, 10);
         expect(guard.recordFailure("d@guard.test")).toBe(false);
-        expect(guard.trackedEmails).toBe(3);
+        expect(guard.trackedKeys).toBe(3);
         for (const email of ["a@guard.test", "b@guard.test", "c@guard.test"]) {
             expect(guard.isBlocked(email)).toBe(true);
         }
@@ -98,8 +98,18 @@ describe("LoginGuard: bounded map", () => {
         for (let i = 0; i < 50; i++) guard.recordFailure(`old${i}@guard.test`);
         clock.advance(WINDOW_MS + 1);
         guard.recordFailure("new@guard.test");
-        expect(guard.trackedEmails).toBe(1);
+        expect(guard.trackedKeys).toBe(1);
         expect(trackedOrder(guard)).toEqual(["new@guard.test"]);
+    });
+});
+
+describe("attemptKey", () => {
+    it("counts an IPv6 address by its /64 and an IPv4 one written as IPv6 by itself", () => {
+        expect(attemptKey("a@b.test", "2001:db8:1:2::5")).toBe(attemptKey("a@b.test", "2001:0db8:0001:0002:ffff:1:2:3"));
+        expect(attemptKey("a@b.test", "2001:db8:1:2::5")).not.toBe(attemptKey("a@b.test", "2001:db8:1:3::5"));
+        expect(attemptKey("a@b.test", "::ffff:203.0.113.7")).toBe(attemptKey("a@b.test", "203.0.113.7"));
+        expect(attemptKey("a@b.test", "::ffff:203.0.113.7")).not.toBe(attemptKey("a@b.test", "::ffff:203.0.113.8"));
+        expect(attemptKey("a@b.test", "::1")).not.toBe(attemptKey("b@b.test", "::1"));
     });
 });
 

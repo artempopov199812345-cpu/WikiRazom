@@ -752,12 +752,6 @@ class ConfluenceImport {
             sourceCreatedAt: page.history?.createdDate ?? null,
             sourceUpdatedAt: page.version?.when ?? null,
         };
-        // Converted again to the same text: nothing to write.
-        if (item.reconverted && (await this.services.getPage(this.actor, item.targetId!)).contentMd === contentMd) {
-            if (item.record) await this.sources.save(item.record);
-            item.mode = "skip";
-            return;
-        }
         if (item.mode === "conflict") {
             await this.services.createProposal(this.actor, { kind: "edit", pageId: item.targetId!, baseVersion: item.baseVersion!, title: page.title, contentMd, rationale: `${this.labels.revisionMessage}: ${item.url}` });
             // No revision of the page is this Confluence version, so none takes its author and date.
@@ -765,6 +759,8 @@ class ConfluenceImport {
             record.targetVersion = null;
         } else {
             const written = await this.services.updatePage(this.actor, item.targetId!, { baseVersion: item.baseVersion, title: page.title, contentMd, tags, message: this.labels.revisionMessage });
+            // Converted again to the page as it is: the wiki kept its version, so nothing was updated.
+            if (item.reconverted && written.version === item.baseVersion) item.mode = "skip";
             record.targetVersion = written.version;
             item.written = written.version;
         }

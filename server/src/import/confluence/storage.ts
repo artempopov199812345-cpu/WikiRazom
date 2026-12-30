@@ -399,8 +399,7 @@ class Renderer implements StorageRenderer {
     }
 
     private list(el: XmlElement, ordered: boolean): string {
-        return childElements(el)
-            .filter((child) => child.name === "li")
+        return itemsOf(el)
             .map((item, index) => {
                 const marker = ordered ? `${index + 1}.` : "-";
                 const indent = " ".repeat(marker.length + 1);
@@ -408,7 +407,7 @@ class Renderer implements StorageRenderer {
                 // on the next line, and other blocks after a blank one (the editor lifts those out of the list).
                 let body = "";
                 let inText = false;
-                for (const block of this.blockList(item.children)) {
+                for (const block of this.blockList(item)) {
                     const paragraph = isParagraph(block) && !isImage(block);
                     const separator = !body ? "" : paragraph && inText ? " " : isList(block) ? "\n" : "\n\n";
                     body += separator + (paragraph ? oneLine(block) : block);
@@ -490,7 +489,9 @@ class Renderer implements StorageRenderer {
         const items: { text: string; checked: boolean }[] = [];
         const images: string[] = [];
         const collect = (list: XmlElement): void => {
-            for (const task of childElements(list).filter((child) => child.name === "ac:task")) {
+            for (const task of childElements(list)) {
+                if (task.name === "ac:task-list") collect(task);
+                if (task.name !== "ac:task") continue;
                 const body = firstChild(task, "ac:task-body");
                 const nested = body ? childElements(body).filter((child) => child.name === "ac:task-list") : [];
                 const own = body ? body.children.filter((node) => !nested.includes(node as XmlElement)) : [];
@@ -529,6 +530,22 @@ function fillOf(cell: XmlElement): PaletteColor | undefined {
 
 const fromMacro = (output: MacroOutput): Rendered =>
     output === null ? { inline: "" } : "inline" in output ? { inline: output.inline } : { blocks: [output.block] };
+
+/**
+ * What each item of a list holds. The old editor puts a nested list beside the items, not in one: it belongs to the item
+ * before it, and where there is none, its own items take its place.
+ */
+function itemsOf(list: XmlElement): XmlNode[][] {
+    const items: XmlNode[][] = [];
+    for (const child of list.children) {
+        const element = isElement(child) ? child : undefined;
+        if (element?.name === "li") items.push([...element.children]);
+        else if (items.length) items[items.length - 1].push(child);
+        else if (element?.name === "ul" || element?.name === "ol") items.push(...itemsOf(element));
+        else if (textOf(child).trim()) items.push([child]);
+    }
+    return items;
+}
 
 function rowsOf(table: XmlElement): XmlElement[] {
     return childElements(table).flatMap((child) =>

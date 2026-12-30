@@ -3477,7 +3477,7 @@
   "Пілот": "Pilot",
   "Після": "After",
   "Після сторінки": "After the Page",
-  "Після стількох помилок входу обліковий запис тимчасово блокується.": "After so many login errors the account is temporarily blocked.",
+  "Після стількох помилок входу з однієї адреси вхід на цю пошту з неї тимчасово блокується; з інших адрес людина входить і далі. Помилки з усіх адрес разом блокують обліковий запис, коли їх удесятеро більше.": "After so many login errors from one address, signing in to that email from it is blocked for a while; from other addresses the person still signs in. Errors from all addresses together lock the account at ten times as many.",
   "Після цього вже були інші зміни: скасуйте їх по черзі (Ctrl+Z)": "There have been other changes since: Cancel them one by one (Ctrl+Z)",
   "Після цього пакета": "After this packet",
   "Пісок": "Sand",
