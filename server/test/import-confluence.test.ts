@@ -831,7 +831,49 @@ describe("Confluence import from a page export", () => {
         expect([node("Закритий план").parentId, node("Під планом").parentId]).toEqual([node("Відкрита основа").id, node("Закритий план").id]);
     });
 
-    it("tells a file the import may not read from one Confluence lost, and tries it again on the next run", async () => {
+    const planFile = { id: fileId, title: "plan.txt", version: { number: 2 } } as CfAttachment;
+
+    it.each(["ENOENT", "ENOTDIR"])("лише відсутність файлу або каталогу дає 404 (%s)", async (code) => {
+        vi.mocked(open).mockRejectedValueOnce(Object.assign(new Error(code), { code }));
+        await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it.each(["EIO", "EMFILE", "ENFILE"])("зберігає тимчасову помилку відкриття %s для повторної спроби", async (code) => {
+        const error = Object.assign(new Error("private/path"), { code });
+        vi.mocked(open).mockRejectedValueOnce(error);
+        await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({
+            status: 503, message: expect.stringContaining(code),
+        });
+    });
+
+    it.each(["stat", "stream"])("обробляє відмову після відкриття на етапі %s і закриває файл", async (stage) => {
+        const handle = await open(join(dir, "ver003", "168", "3", spaceId, "141", "176", pageId, fileId, "2"));
+        const error = Object.assign(new Error("private/path"), { code: "EACCES" });
+        if (stage === "stat") vi.spyOn(handle, "stat").mockRejectedValueOnce(error);
+        else {
+            const create = handle.createReadStream.bind(handle);
+            vi.spyOn(handle, "createReadStream").mockImplementationOnce(() => {
+                const stream = create();
+                queueMicrotask(() => stream.destroy(error));
+                return stream;
+            });
+        }
+        vi.mocked(open).mockResolvedValueOnce(handle);
+        try {
+            await expect(exported().over(client).download(planFile, 1000)).rejects.toMatchObject({
+                status: 403, message: expect.not.stringContaining("private/path"),
+            });
+            expect(handle.fd).toBe(-1);
+        } finally {
+            await handle.close();
+        }
+    });
+
+    it("зберігає обмеження розміру вкладень архіву", async () => {
+        await expect(exported().over(client).download(planFile, 1)).rejects.toMatchObject({ status: 413 });
+    });
+
+    it("повторює імпорт після відмови в доступі й тимчасової помилки диска", async () => {
         const archive = () =>
             ConfluenceArchive.parse(
                 [
@@ -858,6 +900,9 @@ describe("Confluence import from a page export", () => {
             }
             const first = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
             expect(first.attachments.refused).toEqual([{ fileName: "closed.txt", reason: expect.stringContaining("не має права читати") }]);
+            refuse("EIO");
+            const retry = (await runImport({ client: archive(), select: { pageIds: ["6926600"] } })).byTitle("Закрита тека");
+            expect(retry.attachments.refused).toEqual([{ fileName: "closed.txt", reason: expect.stringContaining("EIO") }]);
         } finally {
             vi.mocked(open).mockImplementation(realOpen);
         }

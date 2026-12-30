@@ -184,20 +184,31 @@ export class ConfluenceArchive {
     }
 
     private async download(file: CfAttachment, maxBytes: number): Promise<Buffer> {
-        // Opened first, so a file whose folder or own mode forbids reading is told apart before a byte is read.
-        const handle = await open(this.files.get(file.id)!).catch((error: NodeJS.ErrnoException) => {
-            // Not a lost file: the next run tries again once the import may read it.
-            if (error.code === "EACCES" || error.code === "EPERM") throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
-            throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
-        });
-        let size: number;
         try {
-            size = (await handle.stat()).size;
+            const handle = await open(this.files.get(file.id)!);
+            try {
+                const { size } = await handle.stat();
+                const stream = handle.createReadStream();
+                return await readCapped(
+                    { status: 200, headers: { "content-length": String(size) }, body: stream, destroy: () => stream.destroy() },
+                    maxBytes,
+                    new AbortController().signal,
+                );
+            } finally {
+                await handle.close();
+            }
         } catch (error) {
-            await handle.close();
+            if (!(error instanceof Error) || !("code" in error)) throw error;
+            const { code } = error;
+            if (code === "EACCES" || code === "EPERM") {
+                throw new ConfluenceError(403, file.title, "імпорт не має права читати файл на диску Confluence");
+            }
+            // Імпорт запам’ятовує 404 і не повторює спробу для незміненої версії.
+            if (code === "ENOENT" || code === "ENOTDIR") throw new ConfluenceError(404, file.title, "файлу немає в Confluence");
+            if (typeof code === "string" && /^E[A-Z0-9]+$/.test(code)) {
+                throw new ConfluenceError(503, file.title, `не вдалося прочитати файл на диску Confluence (${code})`);
+            }
             throw error;
         }
-        const stream = handle.createReadStream();
-        return readCapped({ status: 200, headers: { "content-length": String(size) }, body: stream, destroy: () => stream.destroy() }, maxBytes, new AbortController().signal);
     }
 }
